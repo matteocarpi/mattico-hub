@@ -1,6 +1,6 @@
 # mattico-hub
 
-A Docker Compose home server for a **Raspberry Pi 3** running **Raspberry Pi OS Lite (64-bit)**.
+A Docker Compose home server for a **Raspberry Pi 3** running **Raspberry Pi OS Lite (64-bit)** with an SSD attached.
 
 | Service | Purpose | URL |
 |---|---|---|
@@ -10,83 +10,68 @@ A Docker Compose home server for a **Raspberry Pi 3** running **Raspberry Pi OS 
 
 > **Pi 3 limitations.** The Pi 3 has 1 GB of RAM, USB 2.0 and a slow CPU.
 > - **Jellyfin:** make sure your clients play files directly (*Direct Play*). Transcoding video on a Pi 3 is too slow to be usable.
-> - **Immich:** upstream asks for at least 4 GB of RAM. It runs here with **machine learning turned off** (no face recognition or smart search), plus swap. The first import of a large library will be slow.
-> - Store data on an **external USB drive**, not on the SD card.
+> - **Immich:** upstream asks for at least 4 GB of RAM. It runs here with **machine learning turned off** (no face recognition or smart search), plus 2 GB of swap. The first import of a large library will be slow.
 
 ---
 
-## 1. Prepare the Pi
+## Quick start
 
-Flash **Raspberry Pi OS Lite (64-bit)** with Raspberry Pi Imager. In the advanced settings, set the hostname, your user and **enable SSH**.
+1. Flash **Raspberry Pi OS Lite (64-bit)** with Raspberry Pi Imager. In the advanced settings, set the hostname, your user, the timezone and **enable SSH**.
+2. Attach the SSD, boot the Pi and SSH in: `ssh <user>@<pi-hostname>.local`
+3. Install git: `sudo apt update && sudo apt install -y git`
+4. [Connect the Pi to GitHub](#connect-the-pi-to-github-over-ssh) and clone the repo:
+   ```bash
+   git clone git@github.com:matteocarpi/mattico-hub.git ~/mattico-hub
+   ```
+5. Run the installer:
+   ```bash
+   cd ~/mattico-hub
+   ./install.sh
+   ```
 
-SSH in from your computer and update the system:
+At the end, the script prints the URLs and the login for all three services.
 
-```bash
-ssh <user>@<pi-hostname>.local
-sudo apt update && sudo apt full-upgrade -y
-sudo apt install -y git
-```
+### What `install.sh` does
 
-### Install Docker
+- Updates the system and installs `curl`, `jq`, `openssl`.
+- **Storage:** finds the SSD, shows its model and size, and formats it as ext4 **only after you type `ERASE`**. It then mounts the SSD at `/mnt/storage` on every boot.
+  - A disk already formatted by this script (label `storage`) is reused without erasing.
+  - With several disks attached, the script asks which one to use. You can also pick one in advance with `STORAGE_DISK=/dev/sdb ./install.sh`.
+- **Docker:** installs Docker and keeps its images and logs on the SSD. Docker waits for the SSD to be mounted at boot, so containers never write to the SD card.
+- **Swap:** adds a 2 GB swap file on the SSD.
+- **Settings:** creates `.env` with your user IDs, your timezone and random passwords.
+- **Folders:** creates the folders for media, downloads, Immich and app config.
+- **Services:** downloads the images and starts all services. They restart automatically after every boot.
+- **Jellyfin:** completes the setup wizard and creates the admin user plus the Movies, Shows, Music and Downloads libraries.
+- **Immich:** creates the admin account and turns machine learning off.
 
-```bash
-curl -fsSL https://get.docker.com | sh
-sudo usermod -aG docker $USER
-# log out and back in, then check:
-docker run --rm hello-world
-```
+If an automatic Jellyfin or Immich step fails, the script tells you so and you can finish it in the browser.
 
-### Mount the external drive
-
-Format the drive as **ext4**. Immich's database will not work on exFAT or NTFS.
-
-```bash
-lsblk -f                               # find your drive, e.g. /dev/sda1
-sudo mkfs.ext4 /dev/sda1               # ERASES the drive, skip if already ext4
-sudo mkdir -p /mnt/storage
-sudo blkid /dev/sda1                   # copy the UUID
-echo 'UUID=<your-uuid> /mnt/storage ext4 defaults,nofail 0 2' | sudo tee -a /etc/fstab
-sudo mount -a
-sudo chown -R $USER:$USER /mnt/storage
-```
-
-### Increase swap (needed for Immich)
-
-Check your current swap with `swapon --show`. On Bookworm-based images (`dphys-swapfile`):
-
-```bash
-sudo dphys-swapfile swapoff
-sudo sed -i 's/^#\?CONF_SWAPSIZE=.*/CONF_SWAPSIZE=2048/' /etc/dphys-swapfile
-sudo sed -i 's/^#\?CONF_MAXSWAP=.*/CONF_MAXSWAP=2048/' /etc/dphys-swapfile
-sudo dphys-swapfile setup && sudo dphys-swapfile swapon
-```
-
-Newer Raspberry Pi OS releases replaced `dphys-swapfile` with `rpi-swap`. If the commands above fail, follow the swap section of the official Raspberry Pi OS docs to set roughly 2 GB.
+The script is safe to re-run: steps that are already done are skipped.
 
 ---
 
-## 2. Connect the Pi to GitHub over SSH
+## Connect the Pi to GitHub over SSH
 
 This lets the Pi `git clone` / `git pull` this repository without a password.
 
-### Generate a key on the Pi
+### 1. Generate a key on the Pi
 
 ```bash
-ssh-keygen -t ed25519 -C "mattico-hub-pi" -f ~/.ssh/github_ed25519
-# press Enter for no passphrase (convenient for a headless server)
+ssh-keygen -t ed25519 -C "mattico-hub-pi" -f ~/.ssh/github_ed25519 -N ""
 cat ~/.ssh/github_ed25519.pub
 ```
 
-### Add the key to GitHub
+### 2. Add the key to GitHub
 
 Pick one:
 
 - **Deploy key (recommended, read-only access to this repo only):**
-  repository → *Settings* → *Deploy keys* → *Add deploy key* → paste the public key. Leave *Allow write access* unchecked.
+  open https://github.com/matteocarpi/mattico-hub/settings/keys → *Add deploy key* → paste the public key. Leave *Allow write access* unchecked.
 - **Account key (access to all your repos):**
   GitHub → *Settings* → *SSH and GPG keys* → *New SSH key* → paste the public key.
 
-### Configure SSH to use the key
+### 3. Tell SSH to use the key
 
 ```bash
 cat >> ~/.ssh/config <<'EOF'
@@ -97,79 +82,31 @@ Host github.com
   IdentitiesOnly yes
 EOF
 chmod 600 ~/.ssh/config
-```
-
-Test it (answer `yes` to the fingerprint prompt):
-
-```bash
-ssh -T git@github.com
-# Hi <user>/mattico-hub! You've successfully authenticated...
-```
-
-### Clone the repository
-
-```bash
-git clone git@github.com:<your-github-user>/mattico-hub.git ~/mattico-hub
-cd ~/mattico-hub
+ssh -T git@github.com   # answer "yes"; expect "Hi matteocarpi...! You've successfully authenticated"
 ```
 
 ---
 
-## 3. Configure and start
+## Using the services
 
-```bash
-cp .env.example .env
-nano .env   # set passwords, paths, PUID/PGID (check with `id`), timezone
-```
+- **Transmission (`:9091`):** finished downloads go to `downloads/complete`. Torrent files dropped into `downloads/watch` are added automatically.
+- **Jellyfin (`:8096`):** put media in `/mnt/storage/media/{movies,series,music}`. Completed torrents also appear in the *Downloads* library. Leave hardware acceleration off.
+- **Immich (`:2283`):** install the Immich mobile app, set the server URL to `http://<pi-ip>:2283`, log in and enable backup.
 
-Create the folders:
+Passwords live in `~/mattico-hub/.env`. This file is never committed.
 
-```bash
-source .env
-mkdir -p "$CONFIG_DIR" "$MEDIA_DIR"/{movies,series,music} \
-         "$DOWNLOADS_DIR"/{complete,incomplete,watch} \
-         "$IMMICH_UPLOAD_DIR" "$IMMICH_DB_DIR"
-```
-
-Start everything:
-
-```bash
-docker compose up -d
-docker compose ps
-```
+To try Immich machine learning anyway (expect heavy swapping): `docker compose --profile ml up -d`, then turn it back on in *Administration → Settings → Machine Learning*.
 
 ---
 
-## 4. First-time setup
+## Updating
 
-### Transmission (`:9091`)
-Log in with `TRANSMISSION_USER` / `TRANSMISSION_PASS`. Finished downloads go to `downloads/complete`. Torrent files dropped into `downloads/watch` are added automatically.
-
-### Jellyfin (`:8096`)
-Follow the setup wizard. Add libraries pointing to:
-- `/media/movies`, `/media/series`, `/media/music`
-- `/downloads` (read-only view of completed torrents)
-
-In *Dashboard → Playback → Transcoding*, leave hardware acceleration off. Use clients that support Direct Play.
-
-### Immich (`:2283`)
-1. Create the admin account.
-2. Go to **Administration → Settings → Machine Learning Settings** and **turn machine learning off**. The ML container is not running, so leaving it on only generates errors.
-3. Install the Immich mobile app, set the server URL to `http://<pi-ip>:2283` and enable backup.
-
-To try machine learning anyway (expect heavy swapping): `docker compose --profile ml up -d`.
-
----
-
-## 5. Updating
-
-When the code changes on GitHub, run this on the Pi:
+When the code changes on GitHub:
 
 ```bash
 cd ~/mattico-hub
 git pull
-docker compose pull
-docker compose up -d
+./install.sh
 docker image prune -f
 ```
 
@@ -180,12 +117,13 @@ docker image prune -f
 ## Useful commands
 
 ```bash
+docker compose ps
 docker compose logs -f <service>   # e.g. immich-server, jellyfin, transmission
 docker compose restart <service>
-docker compose down                # stop everything
+docker compose down                # stop everything (it starts again on next boot)
 docker stats                       # live CPU/RAM usage
 ```
 
-## Tip: fixed IP
+**Tip:** give the Pi a static DHCP lease in your router so the URLs never change.
 
-Give the Pi a static DHCP lease in your router so the URLs above never change.
+**If the SSD is unplugged at boot:** Docker will not start. This is on purpose, so nothing gets written to the SD card. Plug the SSD back in and run `sudo reboot`.

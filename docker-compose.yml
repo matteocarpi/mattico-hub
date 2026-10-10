@@ -24,8 +24,8 @@ services:
       - PUID=${PUID}
       - PGID=${PGID}
       - TZ=${TZ}
-      - USER=${TRANSMISSION_USER}
-      - PASS=${TRANSMISSION_PASS}
+      - USER=${ADMIN_USER}
+      - PASS=${ADMIN_PASSWORD}
     ports:
       - 9091:9091
       - 51413:51413
