@@ -1,0 +1,85 @@
+name: mattico-hub
+
+services:
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: jellyfin
+    user: ${PUID}:${PGID}
+    ports:
+      - 8096:8096
+      - 7359:7359/udp # local network discovery
+    volumes:
+      - ${CONFIG_DIR}/jellyfin/config:/config
+      - ${CONFIG_DIR}/jellyfin/cache:/cache
+      - ${MEDIA_DIR}:/media
+      - ${DOWNLOADS_DIR}/complete:/downloads:ro
+    environment:
+      - TZ=${TZ}
+    restart: unless-stopped
+
+  transmission:
+    image: lscr.io/linuxserver/transmission:latest
+    container_name: transmission
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      - USER=${TRANSMISSION_USER}
+      - PASS=${TRANSMISSION_PASS}
+    ports:
+      - 9091:9091
+      - 51413:51413
+      - 51413:51413/udp
+    volumes:
+      - ${CONFIG_DIR}/transmission:/config
+      - ${DOWNLOADS_DIR}:/downloads
+      - ${DOWNLOADS_DIR}/watch:/watch
+    restart: unless-stopped
+
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-release}
+    container_name: immich_server
+    ports:
+      - 2283:2283
+    volumes:
+      - ${IMMICH_UPLOAD_DIR}:/data
+      - /etc/localtime:/etc/localtime:ro
+    environment:
+      - TZ=${TZ}
+      - DB_HOSTNAME=immich-database
+      - DB_USERNAME=${IMMICH_DB_USERNAME}
+      - DB_PASSWORD=${IMMICH_DB_PASSWORD}
+      - DB_DATABASE_NAME=${IMMICH_DB_NAME}
+      - REDIS_HOSTNAME=immich-redis
+    depends_on:
+      - immich-redis
+      - immich-database
+    restart: unless-stopped
+
+  # Too heavy for a Pi 3 (1 GB RAM). Only started with: docker compose --profile ml up -d
+  immich-machine-learning:
+    image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:-release}
+    container_name: immich_machine_learning
+    profiles: [ml]
+    volumes:
+      - ${CONFIG_DIR}/immich/model-cache:/cache
+    restart: unless-stopped
+
+  immich-redis:
+    image: docker.io/valkey/valkey:8-bookworm
+    container_name: immich_redis
+    restart: unless-stopped
+
+  immich-database:
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0
+    container_name: immich_postgres
+    shm_size: 128mb
+    environment:
+      - POSTGRES_USER=${IMMICH_DB_USERNAME}
+      - POSTGRES_PASSWORD=${IMMICH_DB_PASSWORD}
+      - POSTGRES_DB=${IMMICH_DB_NAME}
+      - POSTGRES_INITDB_ARGS=--data-checksums
+      - DB_STORAGE_TYPE=HDD
+    volumes:
+      - ${IMMICH_DB_DIR}:/var/lib/postgresql/data
+    restart: unless-stopped
