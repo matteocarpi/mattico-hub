@@ -212,7 +212,7 @@ jellyfin_setup() {
   jf POST /Startup/Configuration '{"UICulture":"en-US","MetadataCountryCode":"US","PreferredMetadataLanguage":"en"}' || return 1
   jf GET /Startup/User >/dev/null || return 1
   jf POST /Startup/User "$(jq -nc --arg n "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" '{Name:$n,Password:$p}')" || return 1
-  jf POST /Startup/RemoteAccess '{"EnableRemoteAccess":true,"EnableAutomaticPortMapping":false}' || return 1
+  jf POST /Startup/RemoteAccess '{"EnableRemoteAccess":false,"EnableAutomaticPortMapping":false}' || return 1
   jf POST /Startup/Complete || return 1
 
   TOKEN=$(jf POST /Users/AuthenticateByName \
