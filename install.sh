@@ -8,6 +8,10 @@ STORAGE=/mnt/storage
 SWAP_MB=2048
 JF=http://localhost:8096
 IM=http://localhost:2283/api
+QB=http://localhost:8080
+SONARR=http://localhost:8989
+RADARR=http://localhost:7878
+PROWLARR=http://localhost:9696
 
 log()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!!  %s\033[0m\n' "$*"; }
@@ -191,11 +195,18 @@ setup_env() {
   fi
   grep -q '^RENDER_GID=' .env || echo 'RENDER_GID=' >>.env
   set_env RENDER_GID "$(getent group render | cut -d: -f3)"
+  # Older .env files kept media/ and downloads/ directly in $STORAGE.
+  grep -q '^DATA_DIR=' .env || echo "DATA_DIR=$STORAGE" >>.env
+  local k
+  for k in PROWLARR_API_KEY SONARR_API_KEY RADARR_API_KEY; do
+    grep -q "^$k=" .env || echo "$k=" >>.env
+    grep -q "^$k=." .env || set_env "$k" "$(openssl rand -hex 16)"
+  done
   set -a; source .env; set +a
 
-  mkdir -p "$CONFIG_DIR"/{jellyfin/config,jellyfin/cache,transmission,immich/model-cache} \
-           "$MEDIA_DIR"/{movies,series,music} \
-           "$DOWNLOADS_DIR"/{complete,incomplete,watch} \
+  mkdir -p "$CONFIG_DIR"/{jellyfin/config,jellyfin/cache,qbittorrent,prowlarr,sonarr,radarr,seerr,immich/model-cache} \
+           "$DATA_DIR"/media/{movies,series,music} \
+           "$DATA_DIR"/downloads/{complete,incomplete,watch,movies,series} \
            "$IMMICH_UPLOAD_DIR" "$IMMICH_DB_DIR"
 }
 
@@ -262,11 +273,116 @@ immich_setup() {
   echo "Immich admin account created."
 }
 
+qb_login() {
+  rm -f "$QB_JAR"
+  curl -fsS -c "$QB_JAR" -H "Referer: $QB" --data-urlencode "username=$1" --data-urlencode "password=$2" \
+    "$QB/api/v2/auth/login" >/dev/null && grep -q SID "$QB_JAR"
+}
+
+qb() { curl -fsS -b "$QB_JAR" -H "Referer: $QB" "$QB/api/v2/$1" "${@:2}"; }
+
+qbittorrent_setup() {
+  local QB_JAR tmp c prefs
+  QB_JAR=$(mktemp)
+  wait_for qBittorrent "$QB" || return 1
+  if ! qb_login "$ADMIN_USER" "$ADMIN_PASSWORD"; then
+    # First start: qBittorrent prints a one-time admin password to its log.
+    tmp=$(sudo docker logs qbittorrent 2>&1 | grep -o 'session: [^ ]*' | tail -n1 | cut -d' ' -f2)
+    [[ -n $tmp ]] && qb_login admin "$tmp" || return 1
+  fi
+  for c in movies series; do
+    qb torrents/createCategory -d "category=$c" -d "savePath=/data/downloads/$c" >/dev/null 2>&1 || true
+  done
+  prefs=$(jq -nc --arg u "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" '{
+    web_ui_username: $u, web_ui_password: $p,
+    save_path: "/data/downloads/complete",
+    temp_path_enabled: true, temp_path: "/data/downloads/incomplete",
+    scan_dirs: {"/data/downloads/watch": 1}}')
+  qb app/setPreferences --data-urlencode "json=$prefs" || return 1
+  rm -f "$QB_JAR"
+  echo "qBittorrent login, folders and categories set."
+}
+
+# arr <api-key> <method> <url> [json]
+arr() { curl -fsS -X "$2" "$3" -H "X-Api-Key: $1" -H 'Content-Type: application/json' ${4:+-d "$4"}; }
+
+arr_auth() {
+  local key=$1 api=$2 cfg
+  cfg=$(arr "$key" GET "$api/config/host") || return 1
+  [[ $(jq -r .authenticationMethod <<<"$cfg") == forms ]] && return 0
+  cfg=$(jq -c --arg u "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" \
+    '.authenticationMethod = "forms" | .authenticationRequired = "enabled"
+     | .username = $u | .password = $p | .passwordConfirmation = $p' <<<"$cfg")
+  arr "$key" PUT "$api/config/host/$(jq -r .id <<<"$cfg")" "$cfg" >/dev/null
+}
+
+arr_root_folder() {
+  local key=$1 api=$2 path=$3
+  arr "$key" GET "$api/rootfolder" | jq -e --arg p "$path" 'any(.[]; (.path | rtrimstr("/")) == $p)' >/dev/null \
+    && return 0
+  arr "$key" POST "$api/rootfolder" "$(jq -nc --arg p "$path" '{path: $p}')" >/dev/null
+}
+
+# arr_add <api-key> <api> <kind> <implementation> <name> <field-values-json> [top-level-json]
+# Starts from the app's own schema so every field not given keeps its default.
+arr_add() {
+  local key=$1 api=$2 kind=$3 impl=$4 name=$5 values=$6 top=${7:-'{}'} item
+  arr "$key" GET "$api/$kind" | jq -e --arg n "$name" 'any(.[]; .name == $n)' >/dev/null && return 0
+  item=$(arr "$key" GET "$api/$kind/schema" | jq -c --arg i "$impl" --arg n "$name" \
+    --argjson v "$values" --argjson t "$top" '
+    first(.[] | select(.implementation == $i))
+    | .name = $n | .enable = true
+    | .fields |= map(. as $f | if $v | has($f.name) then .value = $v[$f.name] else . end)
+    | . + $t') || return 1
+  [[ -n $item ]] || return 1
+  arr "$key" POST "$api/$kind?forceSave=true" "$item" >/dev/null
+}
+
+arr_tag() {
+  local key=$1 api=$2 label=$3 id
+  id=$(arr "$key" GET "$api/tag" | jq -r --arg l "$label" 'first(.[] | select(.label == $l) | .id) // empty')
+  [[ -n $id ]] || id=$(arr "$key" POST "$api/tag" "$(jq -nc --arg l "$label" '{label: $l}')" | jq -r .id)
+  echo "$id"
+}
+
+arr_setup() {
+  local qbv app port apikey tag
+  wait_for Sonarr "$SONARR/ping" && wait_for Radarr "$RADARR/ping" && wait_for Prowlarr "$PROWLARR/ping" || return 1
+  qbv=$(jq -nc --arg u "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" \
+    '{host: "qbittorrent", port: 8080, username: $u, password: $p, tvCategory: "series", movieCategory: "movies"}')
+
+  arr_auth "$SONARR_API_KEY" "$SONARR/api/v3" || return 1
+  arr_root_folder "$SONARR_API_KEY" "$SONARR/api/v3" /data/media/series || return 1
+  arr_add "$SONARR_API_KEY" "$SONARR/api/v3" downloadclient QBittorrent qBittorrent "$qbv" || return 1
+
+  arr_auth "$RADARR_API_KEY" "$RADARR/api/v3" || return 1
+  arr_root_folder "$RADARR_API_KEY" "$RADARR/api/v3" /data/media/movies || return 1
+  arr_add "$RADARR_API_KEY" "$RADARR/api/v3" downloadclient QBittorrent qBittorrent "$qbv" || return 1
+
+  arr_auth "$PROWLARR_API_KEY" "$PROWLARR/api/v1" || return 1
+  for app in Sonarr:8989:$SONARR_API_KEY Radarr:7878:$RADARR_API_KEY; do
+    IFS=: read -r app port apikey <<<"$app"
+    arr_add "$PROWLARR_API_KEY" "$PROWLARR/api/v1" applications "$app" "$app" \
+      "$(jq -nc --arg u "http://${app,,}:$port" --arg k "$apikey" \
+        '{prowlarrUrl: "http://prowlarr:9696", baseUrl: $u, apiKey: $k}')" \
+      '{"syncLevel":"fullSync"}' || return 1
+  done
+  tag=$(arr_tag "$PROWLARR_API_KEY" "$PROWLARR/api/v1" flaresolverr)
+  [[ -n $tag ]] || return 1
+  arr_add "$PROWLARR_API_KEY" "$PROWLARR/api/v1" indexerProxy FlareSolverr FlareSolverr \
+    '{"host":"http://flaresolverr:8191/"}' "{\"tags\":[$tag]}" || return 1
+  echo "Sonarr, Radarr and Prowlarr logins set and connected to qBittorrent."
+}
+
 configure_apps() {
   log "Configuring Jellyfin"
   jellyfin_setup || warn "Automatic Jellyfin setup failed. Finish the wizard in the browser."
   log "Configuring Immich"
   immich_setup || warn "Automatic Immich setup failed. Create the admin in the browser."
+  log "Configuring qBittorrent"
+  qbittorrent_setup || warn "Automatic qBittorrent setup failed. Log in as 'admin' with the password from: docker logs qbittorrent"
+  log "Configuring Sonarr, Radarr and Prowlarr"
+  arr_setup || warn "Automatic Sonarr/Radarr/Prowlarr setup failed. Finish it in the browser (see README)."
 }
 
 summary() {
@@ -276,11 +392,17 @@ summary() {
   cat <<EOF
 
   Jellyfin      http://$ip:8096   user:  $ADMIN_USER
-  Transmission  http://$ip:9091   user:  $ADMIN_USER
+  Seerr         http://$ip:5055   sign in with your Jellyfin account
+  qBittorrent   http://$ip:8080   user:  $ADMIN_USER
+  Prowlarr      http://$ip:9696   user:  $ADMIN_USER
+  Sonarr        http://$ip:8989   user:  $ADMIN_USER
+  Radarr        http://$ip:7878   user:  $ADMIN_USER
   Immich        http://$ip:2283   email: $ADMIN_EMAIL
 
-  Password for all three: $ADMIN_PASSWORD
+  Password for all of them: $ADMIN_PASSWORD
   (stored in $(pwd)/.env)
+
+  Next: add torrent sites in Prowlarr and set up Seerr (see README).
 
   Services start automatically on boot.
   Log out and back in to use 'docker' without sudo.

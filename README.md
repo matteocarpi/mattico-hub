@@ -5,7 +5,10 @@ A Docker Compose home server for a **MacBook Pro 15" (2015, Intel i7)** running 
 | Service | Purpose | URL |
 |---|---|---|
 | Jellyfin | Media server (movies, series, music) | `http://<server-ip>:8096` |
-| Transmission | Torrent client with a web UI | `http://<server-ip>:9091` |
+| Seerr | Browse and request movies and series | `http://<server-ip>:5055` |
+| Sonarr / Radarr | Find, download and organise series / movies automatically | `:8989` / `:7878` |
+| Prowlarr | Searches your torrent sites for Sonarr and Radarr | `http://<server-ip>:9696` |
+| qBittorrent | Torrent client with a web UI | `http://<server-ip>:8080` |
 | Immich | Photo and video backup (Google Photos replacement) | `http://<server-ip>:2283` |
 
 > **Hardware notes.**
@@ -30,7 +33,7 @@ A Docker Compose home server for a **MacBook Pro 15" (2015, Intel i7)** running 
    ./install.sh
    ```
 
-At the end, the script prints the URLs and the login for all three services.
+At the end, the script prints the URLs and the login for every service.
 
 ### What `install.sh` does
 
@@ -43,12 +46,16 @@ At the end, the script prints the URLs and the login for all three services.
 - **Docker:** installs Docker and keeps its images and logs on the external disk. Docker waits for that disk to be mounted at boot, so containers never write to the internal disk by mistake.
 - **Swap:** adds a 2 GB swap file if the system has less.
 - **Settings:** creates `.env` with your user IDs, the `render` group ID, your timezone and random passwords.
+- **Settings:** also generates API keys for Prowlarr, Sonarr and Radarr.
 - **Folders:** creates the folders for media, downloads, Immich and app config.
 - **Services:** downloads the images and starts all services. They restart automatically after every boot.
 - **Jellyfin:** completes the setup wizard and creates the admin user plus the Movies, Shows, Music and Downloads libraries.
 - **Immich:** creates the admin account.
+- **qBittorrent:** sets your login, the download folders and the `movies` / `series` categories.
+- **Sonarr / Radarr:** sets your login, the library folder and qBittorrent as the download client.
+- **Prowlarr:** sets your login, connects it to Sonarr and Radarr, and adds FlareSolverr as a proxy.
 
-If an automatic Jellyfin or Immich step fails, the script tells you so and you can finish it in the browser.
+If an automatic setup step fails, the script tells you so and you can finish it in the browser.
 
 The script is safe to re-run: steps that are already done are skipped.
 
@@ -92,8 +99,27 @@ ssh -T git@github.com   # answer "yes"; expect "Hi matteocarpi...! You've succes
 
 ## Using the services
 
-- **Transmission (`:9091`):** finished downloads go to `downloads/complete`. Torrent files dropped into `downloads/watch` are added automatically.
-- **Jellyfin (`:8096`):** put media in `/mnt/storage/media/{movies,series,music}`. Completed torrents also appear in the *Downloads* library. To enable hardware transcoding: *Dashboard → Playback → Transcoding → Hardware acceleration: Video Acceleration API (VAAPI)*, device `/dev/dri/renderD128`.
+### How the pieces fit
+
+1. You request a movie or series in **Seerr** (or add it directly in Radarr / Sonarr).
+2. **Radarr** (movies) or **Sonarr** (series) asks **Prowlarr** to search your torrent sites and picks the best release.
+3. **qBittorrent** downloads it. When it's done, Radarr / Sonarr renames it and hardlinks it into `media/movies` or `media/series` (no extra disk space used while it keeps seeding).
+4. **Jellyfin** picks it up. Sonarr also grabs new episodes as they come out.
+
+### One-time setup in the browser
+
+- **Prowlarr (`:9696`): add torrent sites.** *Indexers → Add Indexer*, pick the sites you use, *Test*, *Save*. They sync to Sonarr and Radarr automatically. If a site is behind Cloudflare (the test fails with a Cloudflare error), add the `flaresolverr` tag to it.
+- **Seerr (`:5055`): run the setup wizard.**
+  1. Choose *Jellyfin*, URL `http://jellyfin:8096`, sign in with your Jellyfin admin.
+  2. Sync libraries and enable *Movies* and *Shows*.
+  3. Add a Radarr server: host `radarr`, port `7878`, API key `RADARR_API_KEY` from `.env`, root folder `/data/media/movies`, pick a quality profile, check *Default server*.
+  4. Add a Sonarr server: host `sonarr`, port `8989`, API key `SONARR_API_KEY` from `.env`, root folder `/data/media/series`, pick a quality profile, check *Default server*.
+- **Radarr / Sonarr (optional):** *Settings → Profiles* to prefer e.g. 1080p over 4K and save disk space.
+
+### Per service
+
+- **qBittorrent (`:8080`):** manual downloads go to `downloads/complete` and show up in Jellyfin's *Downloads* library. Torrent files dropped into `downloads/watch` are added automatically. Downloads started by Sonarr / Radarr go to `downloads/series` / `downloads/movies` instead.
+- **Jellyfin (`:8096`):** media lives in `/mnt/storage/data/media/{movies,series,music}`. To enable hardware transcoding: *Dashboard → Playback → Transcoding → Hardware acceleration: Video Acceleration API (VAAPI)*, device `/dev/dri/renderD128`.
 - **Immich (`:2283`):** install the Immich mobile app, set the server URL to `http://<server-ip>:2283`, log in and enable backup.
 
 Passwords live in `~/mattico-hub/.env`. This file is never committed.
@@ -119,7 +145,7 @@ docker image prune -f
 
 ```bash
 docker compose ps
-docker compose logs -f <service>   # e.g. immich-server, jellyfin, transmission
+docker compose logs -f <service>   # e.g. immich-server, jellyfin, qbittorrent, sonarr
 docker compose restart <service>
 docker compose down                # stop everything (it starts again on next boot)
 docker stats                       # live CPU/RAM usage
