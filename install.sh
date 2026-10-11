@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs and configures mattico-hub on Raspberry Pi OS Lite 64-bit. Safe to re-run.
+# Installs and configures mattico-hub on Debian (x86_64), e.g. an old MacBook Pro. Safe to re-run.
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")"
@@ -16,7 +16,9 @@ ask()  { local a; read -r -p "$1 " a </dev/tty; printf '%s' "$a"; }
 
 preflight() {
   [[ $EUID -ne 0 ]] || die "Run as your normal user, not with sudo. The script asks for sudo when needed."
-  [[ $(uname -m) == aarch64 ]] || die "A 64-bit OS is required (found $(uname -m))."
+  [[ $(uname -m) == x86_64 ]] || die "An x86_64 system is required (found $(uname -m))."
+  grep -q '^ID=debian' /etc/os-release || warn "This script is tested on Debian only."
+  [[ -d /dev/dri ]] || die "/dev/dri not found: no GPU driver loaded, Jellyfin needs it for hardware transcoding."
   [[ -f docker-compose.yml && -f .env.example ]] || die "Run this from inside the mattico-hub repository."
   sudo -v
 }
@@ -25,16 +27,34 @@ install_packages() {
   log "Updating the system"
   sudo apt-get update
   sudo DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq openssl
+  # mbpfan: proper fan control for MacBooks (the default curve lets the CPU run very hot).
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq openssl mbpfan
+  sudo systemctl enable --now mbpfan
+}
+
+setup_laptop() {
+  log "Configuring the laptop to run as a server"
+  # Keep running with the lid closed and never suspend.
+  sudo mkdir -p /etc/systemd/logind.conf.d
+  printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' \
+    | sudo tee /etc/systemd/logind.conf.d/server.conf >/dev/null
+  sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null
+
+  # Turn the built-in screen off after 1 minute of console inactivity.
+  if [[ -f /etc/default/grub ]] && ! grep -q consoleblank /etc/default/grub; then
+    sudo sed -i 's/^GRUB_CMDLINE_LINUX_DEFAULT="/&consoleblank=60 /' /etc/default/grub
+    sudo update-grub
+  fi
 }
 
 find_disk() {
   DISK=${STORAGE_DISK:-}
   [[ -n $DISK ]] && return
-  local root_disk
-  root_disk=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" 2>/dev/null || true)
-  local cands
-  mapfile -t cands < <(lsblk -dnpo NAME,TYPE | awk '$2=="disk" && $1 ~ /^\/dev\/sd/ {print $1}' | grep -vx "/dev/${root_disk:-none}" || true)
+  local d cands=()
+  # Only disks with nothing mounted (and no swap) on them, so the system disk is never offered.
+  for d in $(lsblk -dnpo NAME,TYPE | awk '$2=="disk" && $1 ~ /^\/dev\/(sd|nvme)/ {print $1}'); do
+    if [[ -z $(lsblk -nro MOUNTPOINT "$d" | tr -d '[:space:]') ]]; then cands+=("$d"); fi
+  done
   if (( ${#cands[@]} == 1 )); then
     DISK=${cands[0]}
   elif (( ${#cands[@]} > 1 )); then
@@ -75,8 +95,8 @@ setup_storage() {
   else
     find_disk
     if [[ -z $DISK ]]; then
-      [[ $(ask "No external disk found. Store everything on the SD card instead? [y/N]") =~ ^[Yy]$ ]] \
-        || die "Connect the SSD and run the script again."
+      [[ $(ask "No external disk found. Store everything on the internal disk instead? [y/N]") =~ ^[Yy]$ ]] \
+        || die "Connect the external disk and run the script again."
       USE_EXTERNAL=0
       sudo mkdir -p "$STORAGE"
       sudo chown "$USER:$USER" "$STORAGE"
@@ -101,7 +121,7 @@ configure_docker() {
   if [[ ! -f /etc/docker/daemon.json ]]; then
     sudo mkdir -p /etc/docker
     local root=""
-    # Keep images on the SSD: faster than the SD card and spares it from wear.
+    # Keep images next to the data on the external disk.
     [[ $USE_EXTERNAL == 1 ]] && root="\"data-root\": \"$STORAGE/docker\","
     sudo tee /etc/docker/daemon.json >/dev/null <<EOF
 {
@@ -114,7 +134,7 @@ EOF
   fi
 
   if [[ $USE_EXTERNAL == 1 ]]; then
-    # Never start containers before the SSD is mounted, or they would write to the SD card.
+    # Never start containers before the external disk is mounted, or they would write to the internal disk.
     sudo mkdir -p /etc/systemd/system/docker.service.d
     printf '[Unit]\nRequiresMountsFor=%s\n' "$STORAGE" \
       | sudo tee /etc/systemd/system/docker.service.d/storage.conf >/dev/null
@@ -169,6 +189,8 @@ setup_env() {
     set_env IMMICH_DB_PASSWORD "$(openssl rand -hex 16)"
     echo "Created .env with generated passwords."
   fi
+  grep -q '^RENDER_GID=' .env || echo 'RENDER_GID=' >>.env
+  set_env RENDER_GID "$(getent group render | cut -d: -f3)"
   set -a; source .env; set +a
 
   mkdir -p "$CONFIG_DIR"/{jellyfin/config,jellyfin/cache,transmission,immich/model-cache} \
@@ -178,7 +200,7 @@ setup_env() {
 }
 
 start_services() {
-  log "Downloading images and starting services (slow on a Pi 3, be patient)"
+  log "Downloading images and starting services (this takes a while)"
   sudo docker compose pull
   sudo docker compose up -d --remove-orphans
 }
@@ -229,27 +251,22 @@ jellyfin_setup() {
 }
 
 immich_setup() {
-  local token cfg creds
+  local creds
   wait_for Immich "$IM/server/ping" || return 1
-  creds=$(jq -nc --arg e "$ADMIN_EMAIL" --arg p "$ADMIN_PASSWORD" --arg n "$ADMIN_USER" '{email:$e,password:$p,name:$n}')
-  if [[ $(curl -fs "$IM/server/config" | jq -r .isInitialized) != true ]]; then
-    curl -fsS -X POST "$IM/auth/admin-sign-up" -H 'Content-Type: application/json' -d "$creds" >/dev/null || return 1
-    echo "Immich admin account created."
+  if [[ $(curl -fs "$IM/server/config" | jq -r .isInitialized) == true ]]; then
+    echo "Immich is already set up."
+    return 0
   fi
-  token=$(curl -fsS -X POST "$IM/auth/login" -H 'Content-Type: application/json' -d "$creds" | jq -r .accessToken) || return 1
-  [[ -n $token && $token != null ]] || return 1
-  # The machine-learning container is off by default (too heavy for 1 GB of RAM).
-  cfg=$(curl -fsS "$IM/system-config" -H "Authorization: Bearer $token" | jq -c '.machineLearning.enabled = false') || return 1
-  curl -fsS -X PUT "$IM/system-config" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
-    -d "$cfg" >/dev/null || return 1
-  echo "Immich machine learning disabled."
+  creds=$(jq -nc --arg e "$ADMIN_EMAIL" --arg p "$ADMIN_PASSWORD" --arg n "$ADMIN_USER" '{email:$e,password:$p,name:$n}')
+  curl -fsS -X POST "$IM/auth/admin-sign-up" -H 'Content-Type: application/json' -d "$creds" >/dev/null || return 1
+  echo "Immich admin account created."
 }
 
 configure_apps() {
   log "Configuring Jellyfin"
   jellyfin_setup || warn "Automatic Jellyfin setup failed. Finish the wizard in the browser."
   log "Configuring Immich"
-  immich_setup || warn "Automatic Immich setup failed. Create the admin and disable machine learning in the browser."
+  immich_setup || warn "Automatic Immich setup failed. Create the admin in the browser."
 }
 
 summary() {
@@ -274,6 +291,7 @@ EOF
 
 preflight
 install_packages
+setup_laptop
 setup_storage
 configure_docker
 install_docker

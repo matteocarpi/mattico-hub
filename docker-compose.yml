@@ -15,6 +15,10 @@ services:
       - ${DOWNLOADS_DIR}/complete:/downloads:ro
     environment:
       - TZ=${TZ}
+    devices:
+      - /dev/dri:/dev/dri # Intel/AMD GPU for hardware transcoding (VAAPI)
+    group_add:
+      - ${RENDER_GID}
     restart: unless-stopped
 
   transmission:
@@ -56,11 +60,9 @@ services:
       - immich-database
     restart: unless-stopped
 
-  # Too heavy for a Pi 3 (1 GB RAM). Only started with: docker compose --profile ml up -d
   immich-machine-learning:
     image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:-release}
     container_name: immich_machine_learning
-    profiles: [ml]
     volumes:
       - ${CONFIG_DIR}/immich/model-cache:/cache
     restart: unless-stopped
@@ -79,7 +81,6 @@ services:
       - POSTGRES_PASSWORD=${IMMICH_DB_PASSWORD}
       - POSTGRES_DB=${IMMICH_DB_NAME}
       - POSTGRES_INITDB_ARGS=--data-checksums
-      - DB_STORAGE_TYPE=HDD
     volumes:
       - ${IMMICH_DB_DIR}:/var/lib/postgresql/data
     restart: unless-stopped
