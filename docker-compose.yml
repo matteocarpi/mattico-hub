@@ -1,6 +1,20 @@
 name: mattico-hub
 
 services:
+  # Serves every app on its own subdomain, e.g. http://jellyfin.mattico-hub.local (see Caddyfile).
+  caddy:
+    image: caddy:2
+    container_name: caddy
+    ports:
+      - 80:80
+    environment:
+      - DOMAIN=${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CONFIG_DIR}/caddy/data:/data
+      - ${CONFIG_DIR}/caddy/config:/config
+    restart: unless-stopped
+
   jellyfin:
     image: jellyfin/jellyfin:latest
     container_name: jellyfin

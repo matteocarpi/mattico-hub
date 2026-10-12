@@ -12,6 +12,8 @@ QB=http://localhost:8080
 SONARR=http://localhost:8989
 RADARR=http://localhost:7878
 PROWLARR=http://localhost:9696
+# Subdomains served by Caddy (keep in sync with the Caddyfile).
+APPS=(jellyfin seerr immich qbittorrent sonarr radarr prowlarr)
 
 log()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!!  %s\033[0m\n' "$*"; }
@@ -32,7 +34,7 @@ install_packages() {
   sudo apt-get update
   sudo DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y
   # mbpfan: proper fan control for MacBooks (the default curve lets the CPU run very hot).
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq openssl mbpfan
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq openssl mbpfan avahi-daemon avahi-utils
   sudo systemctl enable --now mbpfan
 }
 
@@ -193,6 +195,7 @@ setup_env() {
     set_env IMMICH_DB_PASSWORD "$(openssl rand -hex 16)"
     echo "Created .env with generated passwords."
   fi
+  grep -q '^DOMAIN=' .env || echo "DOMAIN=$(hostname).local" >>.env
   grep -q '^RENDER_GID=' .env || echo 'RENDER_GID=' >>.env
   set_env RENDER_GID "$(getent group render | cut -d: -f3)"
   # Older .env files kept media/ and downloads/ directly in $STORAGE.
@@ -204,10 +207,43 @@ setup_env() {
   done
   set -a; source .env; set +a
 
-  mkdir -p "$CONFIG_DIR"/{jellyfin/config,jellyfin/cache,qbittorrent,prowlarr,sonarr,radarr,seerr,immich/model-cache} \
+  mkdir -p "$CONFIG_DIR"/{caddy/data,caddy/config,jellyfin/config,jellyfin/cache,qbittorrent,prowlarr,sonarr,radarr,seerr,immich/model-cache} \
            "$DATA_DIR"/media/{movies,series,music} \
            "$DATA_DIR"/downloads/{complete,incomplete,watch,movies,series} \
            "$IMMICH_UPLOAD_DIR" "$IMMICH_DB_DIR"
+}
+
+setup_mdns() {
+  log "Publishing http://<app>.$DOMAIN on the local network"
+  # Avahi only announces <hostname>.local, so each subdomain gets its own avahi-publish process.
+  sudo tee /usr/local/bin/mdns-alias >/dev/null <<'EOF'
+#!/bin/sh
+ip=$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+exec avahi-publish -a -R "$1" "$ip"
+EOF
+  sudo chmod 755 /usr/local/bin/mdns-alias
+  sudo tee /etc/systemd/system/mdns-alias@.service >/dev/null <<'EOF'
+[Unit]
+Description=Announce %i over mDNS
+Requires=avahi-daemon.service
+After=avahi-daemon.service network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/mdns-alias %i
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  sudo systemctl daemon-reload
+  local app
+  for app in "${APPS[@]}"; do
+    sudo systemctl enable "mdns-alias@$app.$DOMAIN" >/dev/null 2>&1
+    # Restart so a changed IP address is picked up on re-runs.
+    sudo systemctl restart "mdns-alias@$app.$DOMAIN"
+  done
 }
 
 start_services() {
@@ -391,13 +427,15 @@ summary() {
   log "Done"
   cat <<EOF
 
-  Jellyfin      http://$ip:8096   user:  $ADMIN_USER
-  Seerr         http://$ip:5055   sign in with your Jellyfin account
-  qBittorrent   http://$ip:8080   user:  $ADMIN_USER
-  Prowlarr      http://$ip:9696   user:  $ADMIN_USER
-  Sonarr        http://$ip:8989   user:  $ADMIN_USER
-  Radarr        http://$ip:7878   user:  $ADMIN_USER
-  Immich        http://$ip:2283   email: $ADMIN_EMAIL
+  Jellyfin      http://jellyfin.$DOMAIN      user:  $ADMIN_USER
+  Seerr         http://seerr.$DOMAIN         sign in with your Jellyfin account
+  qBittorrent   http://qbittorrent.$DOMAIN   user:  $ADMIN_USER
+  Prowlarr      http://prowlarr.$DOMAIN      user:  $ADMIN_USER
+  Sonarr        http://sonarr.$DOMAIN        user:  $ADMIN_USER
+  Radarr        http://radarr.$DOMAIN        user:  $ADMIN_USER
+  Immich        http://immich.$DOMAIN        email: $ADMIN_EMAIL
+
+  The old addresses (http://$ip:<port>) keep working too.
 
   Password for all of them: $ADMIN_PASSWORD
   (stored in $(pwd)/.env)
@@ -419,6 +457,7 @@ configure_docker
 install_docker
 setup_swap
 setup_env
+setup_mdns
 start_services
 configure_apps
 summary

@@ -4,12 +4,14 @@ A Docker Compose home server for a **MacBook Pro 15" (2015, Intel i7)** running 
 
 | Service | Purpose | URL |
 |---|---|---|
-| Jellyfin | Media server (movies, series, music) | `http://<server-ip>:8096` |
-| Seerr | Browse and request movies and series | `http://<server-ip>:5055` |
-| Sonarr / Radarr | Find, download and organise series / movies automatically | `:8989` / `:7878` |
-| Prowlarr | Searches your torrent sites for Sonarr and Radarr | `http://<server-ip>:9696` |
-| qBittorrent | Torrent client with a web UI | `http://<server-ip>:8080` |
-| Immich | Photo and video backup (Google Photos replacement) | `http://<server-ip>:2283` |
+| Jellyfin | Media server (movies, series, music) | `http://jellyfin.mattico-hub.local` |
+| Seerr | Browse and request movies and series | `http://seerr.mattico-hub.local` |
+| Sonarr / Radarr | Find, download and organise series / movies automatically | `http://sonarr.mattico-hub.local` / `http://radarr.mattico-hub.local` |
+| Prowlarr | Searches your torrent sites for Sonarr and Radarr | `http://prowlarr.mattico-hub.local` |
+| qBittorrent | Torrent client with a web UI | `http://qbittorrent.mattico-hub.local` |
+| Immich | Photo and video backup (Google Photos replacement) | `http://immich.mattico-hub.local` |
+
+The subdomains are served by Caddy (see `Caddyfile`) and announced on the LAN over mDNS, with `mattico-hub` replaced by the server's hostname. `http://<server-ip>:<port>` (8096, 5055, 8989, 7878, 9696, 8080, 2283) still works, e.g. for devices that can't resolve `.local` subdomains.
 
 > **Hardware notes.**
 > - **Jellyfin:** the GPU is passed to the container, so transcoding can use hardware acceleration (see [Using the services](#using-the-services)).
@@ -45,6 +47,7 @@ At the end, the script prints the URLs and the login for every service.
   - With several disks attached, the script asks which one to use. You can also pick one in advance with `STORAGE_DISK=/dev/sdb ./install.sh`.
 - **Docker:** installs Docker and keeps its images and logs on the external disk. Docker waits for that disk to be mounted at boot, so containers never write to the internal disk by mistake.
 - **Swap:** adds a 2 GB swap file if the system has less.
+- **Subdomains:** announces `<app>.<hostname>.local` on the local network (mDNS, via Avahi) for every app.
 - **Settings:** creates `.env` with your user IDs, the `render` group ID, your timezone and random passwords.
 - **Settings:** also generates API keys for Prowlarr, Sonarr and Radarr.
 - **Folders:** creates the folders for media, downloads, Immich and app config.
@@ -120,7 +123,7 @@ ssh -T git@github.com   # answer "yes"; expect "Hi matteocarpi...! You've succes
 
 - **qBittorrent (`:8080`):** manual downloads go to `downloads/complete` and show up in Jellyfin's *Downloads* library. Torrent files dropped into `downloads/watch` are added automatically. Downloads started by Sonarr / Radarr go to `downloads/series` / `downloads/movies` instead.
 - **Jellyfin (`:8096`):** media lives in `/mnt/storage/data/media/{movies,series,music}`. To enable hardware transcoding: *Dashboard → Playback → Transcoding → Hardware acceleration: Video Acceleration API (VAAPI)*, device `/dev/dri/renderD128`.
-- **Immich (`:2283`):** install the Immich mobile app, set the server URL to `http://<server-ip>:2283`, log in and enable backup.
+- **Immich (`:2283`):** install the Immich mobile app, set the server URL to `http://immich.mattico-hub.local` (or `http://<server-ip>:2283` if the phone can't resolve it), log in and enable backup.
 
 Passwords live in `~/mattico-hub/.env`. This file is never committed.
 

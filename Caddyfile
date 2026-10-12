@@ -1,0 +1,32 @@
+# Routes http://<service>.<DOMAIN> to each container. Plain HTTP: .local names can't get public certificates.
+{
+	auto_https off
+}
+
+http://jellyfin.{$DOMAIN} {
+	reverse_proxy jellyfin:8096
+}
+
+http://seerr.{$DOMAIN} {
+	reverse_proxy seerr:5055
+}
+
+http://immich.{$DOMAIN} {
+	reverse_proxy immich-server:2283
+}
+
+http://qbittorrent.{$DOMAIN} {
+	reverse_proxy qbittorrent:8080
+}
+
+http://sonarr.{$DOMAIN} {
+	reverse_proxy sonarr:8989
+}
+
+http://radarr.{$DOMAIN} {
+	reverse_proxy radarr:7878
+}
+
+http://prowlarr.{$DOMAIN} {
+	reverse_proxy prowlarr:9696
+}
