@@ -13,7 +13,7 @@ SONARR=http://localhost:8989
 RADARR=http://localhost:7878
 PROWLARR=http://localhost:9696
 # Subdomains served by Caddy (keep in sync with the Caddyfile).
-APPS=(jellyfin seerr immich qbittorrent sonarr radarr prowlarr)
+APPS=(jellyfin seerr immich qbittorrent sonarr radarr prowlarr pihole)
 
 log()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!!  %s\033[0m\n' "$*"; }
@@ -45,6 +45,13 @@ setup_laptop() {
   printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' \
     | sudo tee /etc/systemd/logind.conf.d/server.conf >/dev/null
   sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null
+
+  # Pi-hole needs port 53, which systemd-resolved's stub listener takes if it is running.
+  if systemctl is-active --quiet systemd-resolved; then
+    sudo mkdir -p /etc/systemd/resolved.conf.d
+    printf '[Resolve]\nDNSStubListener=no\n' | sudo tee /etc/systemd/resolved.conf.d/pihole.conf >/dev/null
+    sudo systemctl restart systemd-resolved
+  fi
 
   # Turn the built-in screen off after 1 minute of console inactivity.
   if [[ -f /etc/default/grub ]] && ! grep -q consoleblank /etc/default/grub; then
@@ -207,7 +214,7 @@ setup_env() {
   done
   set -a; source .env; set +a
 
-  mkdir -p "$CONFIG_DIR"/{caddy/data,caddy/config,jellyfin/config,jellyfin/cache,qbittorrent,prowlarr,sonarr,radarr,seerr,immich/model-cache} \
+  mkdir -p "$CONFIG_DIR"/{caddy/data,caddy/config,jellyfin/config,jellyfin/cache,qbittorrent,prowlarr,sonarr,radarr,seerr,pihole,immich/model-cache} \
            "$DATA_DIR"/media/{movies,series,music} \
            "$DATA_DIR"/downloads/{complete,incomplete,watch,movies,series} \
            "$IMMICH_UPLOAD_DIR" "$IMMICH_DB_DIR"
@@ -434,6 +441,7 @@ summary() {
   Sonarr        http://sonarr.$DOMAIN        user:  $ADMIN_USER
   Radarr        http://radarr.$DOMAIN        user:  $ADMIN_USER
   Immich        http://immich.$DOMAIN        email: $ADMIN_EMAIL
+  Pi-hole       http://pihole.$DOMAIN        password only
 
   The old addresses (http://$ip:<port>) keep working too.
 
@@ -441,6 +449,7 @@ summary() {
   (stored in $(pwd)/.env)
 
   Next: add torrent sites in Prowlarr and set up Seerr (see README).
+  To block ads on every device, set your router's DNS server to $ip.
 
   Services start automatically on boot.
   Log out and back in to use 'docker' without sudo.

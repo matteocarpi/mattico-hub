@@ -30,3 +30,8 @@ http://radarr.{$DOMAIN} {
 http://prowlarr.{$DOMAIN} {
 	reverse_proxy prowlarr:9696
 }
+
+http://pihole.{$DOMAIN} {
+	redir / /admin/
+	reverse_proxy pihole:80
+}

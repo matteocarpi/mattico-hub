@@ -10,8 +10,9 @@ A Docker Compose home server for a **MacBook Pro 15" (2015, Intel i7)** running 
 | Prowlarr | Searches your torrent sites for Sonarr and Radarr | `http://prowlarr.mattico-hub.local` |
 | qBittorrent | Torrent client with a web UI | `http://qbittorrent.mattico-hub.local` |
 | Immich | Photo and video backup (Google Photos replacement) | `http://immich.mattico-hub.local` |
+| Pi-hole | Blocks ads and trackers for every device on the network (DNS) | `http://pihole.mattico-hub.local` |
 
-The subdomains are served by Caddy (see `Caddyfile`) and announced on the LAN over mDNS, with `mattico-hub` replaced by the server's hostname. `http://<server-ip>:<port>` (8096, 5055, 8989, 7878, 9696, 8080, 2283) still works, e.g. for devices that can't resolve `.local` subdomains.
+The subdomains are served by Caddy (see `Caddyfile`) and announced on the LAN over mDNS, with `mattico-hub` replaced by the server's hostname. `http://<server-ip>:<port>` (8096, 5055, 8989, 7878, 9696, 8080, 2283, 8053) still works, e.g. for devices that can't resolve `.local` subdomains.
 
 > **Hardware notes.**
 > - **Jellyfin:** the GPU is passed to the container, so transcoding can use hardware acceleration (see [Using the services](#using-the-services)).
@@ -40,7 +41,7 @@ At the end, the script prints the URLs and the login for every service.
 ### What `install.sh` does
 
 - Updates the system and installs `curl`, `jq`, `openssl` and `mbpfan` (MacBook fan control).
-- **Laptop:** keeps running with the lid closed, disables suspend, and blanks the built-in screen after 1 minute.
+- **Laptop:** keeps running with the lid closed, disables suspend, and blanks the built-in screen after 1 minute. Frees port 53 for Pi-hole if `systemd-resolved` is running.
 - **Storage:** finds the external disk, shows its model and size, and formats it as ext4 **only after you type `ERASE`**. It then mounts it at `/mnt/storage` on every boot. Disks with anything mounted on them (like the system disk) are never offered.
   - With no external disk, everything is stored on the internal disk under `/mnt/storage`.
   - A disk already formatted by this script (label `storage`) is reused without erasing.
@@ -117,12 +118,14 @@ ssh -T git@github.com   # answer "yes"; expect "Hi matteocarpi...! You've succes
   2. Sync libraries and enable *Movies* and *Shows*.
   3. Add a Radarr server: host `radarr`, port `7878`, API key `RADARR_API_KEY` from `.env`, root folder `/data/media/movies`, pick a quality profile, check *Default server*.
   4. Add a Sonarr server: host `sonarr`, port `8989`, API key `SONARR_API_KEY` from `.env`, root folder `/data/media/series`, pick a quality profile, check *Default server*.
+- **Router: use Pi-hole as DNS.** In your router's DHCP/LAN settings, set the DNS server to the server's IP (and no second DNS server, or ads will slip through). Devices pick it up when they renew their lease (reconnect to Wi-Fi). A static DHCP lease for the server is required, see the tip below.
 - **Radarr / Sonarr (optional):** *Settings → Profiles* to prefer e.g. 1080p over 4K and save disk space.
 
 ### Per service
 
 - **qBittorrent (`:8080`):** manual downloads go to `downloads/complete` and show up in Jellyfin's *Downloads* library. Torrent files dropped into `downloads/watch` are added automatically. Downloads started by Sonarr / Radarr go to `downloads/series` / `downloads/movies` instead.
 - **Jellyfin (`:8096`):** media lives in `/mnt/storage/data/media/{movies,series,music}`. To enable hardware transcoding: *Dashboard → Playback → Transcoding → Hardware acceleration: Video Acceleration API (VAAPI)*, device `/dev/dri/renderD128`.
+- **Pi-hole (`:8053`):** log in with `ADMIN_PASSWORD`. *Lists* manages blocklists, *Domains* lets you allow a site that broke. To check a device is using it, open the *Query Log*.
 - **Immich (`:2283`):** install the Immich mobile app, set the server URL to `http://immich.mattico-hub.local` (or `http://<server-ip>:2283` if the phone can't resolve it), log in and enable backup.
 
 Passwords live in `~/mattico-hub/.env`. This file is never committed.
@@ -148,7 +151,7 @@ docker image prune -f
 
 ```bash
 docker compose ps
-docker compose logs -f <service>   # e.g. immich-server, jellyfin, qbittorrent, sonarr
+docker compose logs -f <service>   # e.g. immich-server, jellyfin, qbittorrent, sonarr, pihole
 docker compose restart <service>
 docker compose down                # stop everything (it starts again on next boot)
 docker stats                       # live CPU/RAM usage
