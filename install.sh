@@ -257,6 +257,8 @@ start_services() {
   log "Downloading images and starting services (this takes a while)"
   sudo docker compose pull
   sudo docker compose up -d --remove-orphans
+  # git pull replaces the Caddyfile instead of editing it, so a running Caddy keeps seeing the old one.
+  sudo docker compose up -d --force-recreate caddy
 }
 
 wait_for() {
