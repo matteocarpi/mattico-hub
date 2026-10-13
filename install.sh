@@ -203,6 +203,8 @@ setup_env() {
     echo "Created .env with generated passwords."
   fi
   grep -q '^DOMAIN=' .env || echo "DOMAIN=$(hostname).local" >>.env
+  grep -q '^TAILSCALE_DOMAIN=' .env || echo "TAILSCALE_DOMAIN=$(hostname).lan" >>.env
+  grep -q '^TAILSCALE_IP=' .env || echo 'TAILSCALE_IP=' >>.env
   grep -q '^RENDER_GID=' .env || echo 'RENDER_GID=' >>.env
   set_env RENDER_GID "$(getent group render | cut -d: -f3)"
   # Older .env files kept media/ and downloads/ directly in $STORAGE.
@@ -251,6 +253,53 @@ EOF
     # Restart so a changed IP address is picked up on re-runs.
     sudo systemctl restart "mdns-alias@$app.$DOMAIN"
   done
+}
+
+setup_tailscale() {
+  log "Setting up Tailscale (remote access to Seerr only)"
+  command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
+  if ! tailscale status >/dev/null 2>&1; then
+    echo "Open the link below and log in with your Tailscale account to add this server."
+    # The server keeps its own DNS: Pi-hole runs here.
+    sudo tailscale up --accept-dns=false
+  fi
+  TAILSCALE_IP=$(tailscale ip -4)
+  set_env TAILSCALE_IP "$TAILSCALE_IP"
+
+  # From Tailscale only Caddy (port 80, which serves just Seerr there) and Pi-hole DNS get through.
+  # mangle PREROUTING sees the original port before Docker rewrites it, and comes before Tailscale's own accept rules.
+  sudo tee /usr/local/bin/tailscale-firewall >/dev/null <<'EOF'
+#!/bin/sh
+set -e
+for ipt in iptables ip6tables; do
+  icmp=icmp; [ "$ipt" = ip6tables ] && icmp=ipv6-icmp
+  $ipt -t mangle -N ts-hub 2>/dev/null || $ipt -t mangle -F ts-hub
+  $ipt -t mangle -A ts-hub -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+  $ipt -t mangle -A ts-hub -p tcp --dport 80 -j RETURN
+  $ipt -t mangle -A ts-hub -p tcp --dport 53 -j RETURN
+  $ipt -t mangle -A ts-hub -p udp --dport 53 -j RETURN
+  $ipt -t mangle -A ts-hub -p $icmp -j RETURN
+  $ipt -t mangle -A ts-hub -j DROP
+  $ipt -t mangle -C PREROUTING -i tailscale0 -j ts-hub 2>/dev/null || $ipt -t mangle -I PREROUTING -i tailscale0 -j ts-hub
+done
+EOF
+  sudo chmod 755 /usr/local/bin/tailscale-firewall
+  sudo tee /etc/systemd/system/tailscale-firewall.service >/dev/null <<'EOF'
+[Unit]
+Description=Only allow Seerr and DNS over Tailscale
+Before=tailscaled.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/tailscale-firewall
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  sudo systemctl daemon-reload
+  sudo systemctl enable tailscale-firewall >/dev/null 2>&1
+  sudo systemctl restart tailscale-firewall
 }
 
 start_services() {
@@ -445,6 +494,11 @@ summary() {
   Immich        http://immich.$DOMAIN        email: $ADMIN_EMAIL
   Pi-hole       http://pihole.$DOMAIN        password only
 
+  From anywhere over Tailscale: http://seerr.$TAILSCALE_DOMAIN
+  One-time, in https://login.tailscale.com/admin:
+    - DNS: add nameserver $TAILSCALE_IP, restricted to domain $TAILSCALE_DOMAIN
+    - Machines: on $(hostname), disable key expiry
+
   The old addresses (http://$ip:<port>) keep working too.
 
   Password for all of them: $ADMIN_PASSWORD
@@ -469,6 +523,7 @@ install_docker
 setup_swap
 setup_env
 setup_mdns
+setup_tailscale
 start_services
 configure_apps
 summary

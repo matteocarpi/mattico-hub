@@ -9,6 +9,7 @@ services:
       - 80:80
     environment:
       - DOMAIN=${DOMAIN}
+      - TAILSCALE_DOMAIN=${TAILSCALE_DOMAIN}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ${CONFIG_DIR}/caddy/data:/data
@@ -136,6 +137,8 @@ services:
       - FTLCONF_webserver_api_password=${ADMIN_PASSWORD}
       # Answer queries from the LAN, not only from the Docker network.
       - FTLCONF_dns_listeningMode=ALL
+      # Resolves Seerr's Tailscale address for your devices (Tailscale sends *.lan queries here).
+      - FTLCONF_dns_hosts=${TAILSCALE_IP} seerr.${TAILSCALE_DOMAIN}
     volumes:
       - ${CONFIG_DIR}/pihole:/etc/pihole
     restart: unless-stopped
