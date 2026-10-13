@@ -121,7 +121,7 @@ ssh -T git@github.com   # answer "yes"; expect "Hi matteocarpi...! You've succes
   4. Add a Sonarr server: host `sonarr`, port `8989`, API key `SONARR_API_KEY` from `.env`, root folder `/data/media/series`, pick a quality profile, check *Default server*.
 - **Router: use Pi-hole as DNS.** In your router's DHCP/LAN settings, set the DNS server to the server's IP (and no second DNS server, or ads will slip through). Devices pick it up when they renew their lease (reconnect to Wi-Fi). A static DHCP lease for the server is required, see the tip below.
 - **Tailscale: reach Seerr from anywhere.** In the [admin console](https://login.tailscale.com/admin):
-  1. *DNS → Nameservers → Add nameserver → Custom*: enter the server's Tailscale IP (`TAILSCALE_IP` in `.env`), turn on *Restrict to domain* and enter `<hostname>.lan`.
+  1. *DNS → Nameservers → Add nameserver → Custom*: enter the server's Tailscale IP (`TAILSCALE_IP` in `.env`), turn on *Restrict to domain* and enter `seerr.<hostname>.lan` (only that name, so your router's own `.lan` names keep working at home).
   2. *Machines*: on the server, *⋯ → Disable key expiry*.
   3. Install the Tailscale app on your phone/laptop and log in with the same account. With it on, `http://seerr.<hostname>.lan` works from any network.
 - **Radarr / Sonarr (optional):** *Settings → Profiles* to prefer e.g. 1080p over 4K and save disk space.

@@ -1,6 +1,8 @@
 # Routes http://<service>.<DOMAIN> to each container. Plain HTTP: .local names can't get public certificates.
 {
 	auto_https off
+	# Let lan_only refuse Tailscale clients before any redirect runs.
+	order abort before redir
 }
 
 # The .local sites are LAN only. Over Tailscale only http://seerr.{$TAILSCALE_DOMAIN} is served.

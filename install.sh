@@ -263,6 +263,8 @@ setup_tailscale() {
     # The server keeps its own DNS: Pi-hole runs here.
     sudo tailscale up --accept-dns=false
   fi
+  # Keep the real 100.x client address on traffic to the containers, so Caddy can tell Tailscale clients apart.
+  sudo tailscale set --snat-subnet-routes=false
   TAILSCALE_IP=$(tailscale ip -4)
   set_env TAILSCALE_IP "$TAILSCALE_IP"
 
@@ -496,7 +498,7 @@ summary() {
 
   From anywhere over Tailscale: http://seerr.$TAILSCALE_DOMAIN
   One-time, in https://login.tailscale.com/admin:
-    - DNS: add nameserver $TAILSCALE_IP, restricted to domain $TAILSCALE_DOMAIN
+    - DNS: add nameserver $TAILSCALE_IP, restricted to domain seerr.$TAILSCALE_DOMAIN
     - Machines: on $(hostname), disable key expiry
 
   The old addresses (http://$ip:<port>) keep working too.
