@@ -209,14 +209,15 @@ setup_env() {
   set_env RENDER_GID "$(getent group render | cut -d: -f3)"
   # Older .env files kept media/ and downloads/ directly in $STORAGE.
   grep -q '^DATA_DIR=' .env || echo "DATA_DIR=$STORAGE" >>.env
+  grep -q '^MQTT_USER=' .env || echo 'MQTT_USER=mqtt' >>.env
   local k
-  for k in PROWLARR_API_KEY SONARR_API_KEY RADARR_API_KEY; do
+  for k in PROWLARR_API_KEY SONARR_API_KEY RADARR_API_KEY MQTT_PASSWORD; do
     grep -q "^$k=" .env || echo "$k=" >>.env
     grep -q "^$k=." .env || set_env "$k" "$(openssl rand -hex 16)"
   done
   set -a; source .env; set +a
 
-  mkdir -p "$CONFIG_DIR"/{caddy/data,caddy/config,jellyfin/config,jellyfin/cache,qbittorrent,prowlarr,sonarr,radarr,seerr,pihole,immich/model-cache} \
+  mkdir -p "$CONFIG_DIR"/{caddy/data,caddy/config,jellyfin/config,jellyfin/cache,qbittorrent,prowlarr,sonarr,radarr,seerr,pihole,mosquitto/data,immich/model-cache} \
            "$DATA_DIR"/media/{movies,series,music} \
            "$DATA_DIR"/downloads/{complete,incomplete,watch,movies,series} \
            "$IMMICH_UPLOAD_DIR" "$IMMICH_DB_DIR"
@@ -307,7 +308,13 @@ EOF
 start_services() {
   log "Downloading images and starting services (this takes a while)"
   sudo docker compose pull
+  # Mosquitto won't start without its password file. Rewritten every run so a changed MQTT_PASSWORD applies.
+  sudo docker compose run --rm --no-deps -e "MQTT_USER=$MQTT_USER" -e "MQTT_PASSWORD=$MQTT_PASSWORD" \
+    --entrypoint sh mosquitto -c 'mosquitto_passwd -c -b /mosquitto/data/passwd "$MQTT_USER" "$MQTT_PASSWORD" \
+      && chown mosquitto:mosquitto /mosquitto/data/passwd && chmod 600 /mosquitto/data/passwd'
   sudo docker compose up -d --remove-orphans
+  # A Mosquitto that was already running reloads the password file on SIGHUP.
+  sudo docker compose kill -s HUP mosquitto >/dev/null
   # git pull replaces the Caddyfile instead of editing it, so a running Caddy keeps seeing the old one.
   sudo docker compose up -d --force-recreate caddy
 }
