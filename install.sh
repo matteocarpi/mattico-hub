@@ -316,8 +316,8 @@ start_services() {
   sudo docker compose pull
   # Mosquitto won't start without its password file. Rewritten every run so a changed MQTT_PASSWORD applies.
   sudo docker compose run --rm --no-deps -e "MQTT_USER=$MQTT_USER" -e "MQTT_PASSWORD=$MQTT_PASSWORD" \
-    --entrypoint sh mosquitto -c 'mosquitto_passwd -c -b /mosquitto/data/passwd "$MQTT_USER" "$MQTT_PASSWORD" \
-      && chown mosquitto:mosquitto /mosquitto/data/passwd && chmod 600 /mosquitto/data/passwd'
+    --entrypoint sh mosquitto -c 'rm -f /mosquitto/data/passwd \
+      && mosquitto_passwd -c -b /mosquitto/data/passwd "$MQTT_USER" "$MQTT_PASSWORD" && chown mosquitto:mosquitto /mosquitto/data/passwd && chmod 600 /mosquitto/data/passwd'
   sudo docker compose up -d --remove-orphans
   # A Mosquitto that was already running reloads the password file on SIGHUP.
   sudo docker compose kill -s HUP mosquitto >/dev/null
