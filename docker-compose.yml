@@ -143,6 +143,20 @@ services:
       - ${CONFIG_DIR}/pihole:/etc/pihole
     restart: unless-stopped
 
+  # Bridge networking like the rest: devices reach it over MQTT, so LAN discovery (host networking) isn't needed.
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: homeassistant
+    ports:
+      - 8123:8123
+    environment:
+      - TZ=${TZ}
+    volumes:
+      - ${CONFIG_DIR}/homeassistant:/config
+    depends_on:
+      - mosquitto
+    restart: unless-stopped
+
   # MQTT broker: smart home devices (e.g. OpenBeken plugs) talk to Home Assistant through it.
   mosquitto:
     image: eclipse-mosquitto:2

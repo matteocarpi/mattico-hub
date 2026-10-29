@@ -13,7 +13,7 @@ SONARR=http://localhost:8989
 RADARR=http://localhost:7878
 PROWLARR=http://localhost:9696
 # Subdomains served by Caddy (keep in sync with the Caddyfile).
-APPS=(jellyfin seerr immich qbittorrent sonarr radarr prowlarr pihole)
+APPS=(jellyfin seerr immich qbittorrent sonarr radarr prowlarr pihole homeassistant)
 
 log()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!!  %s\033[0m\n' "$*"; }
@@ -217,10 +217,15 @@ setup_env() {
   done
   set -a; source .env; set +a
 
-  mkdir -p "$CONFIG_DIR"/{caddy/data,caddy/config,jellyfin/config,jellyfin/cache,qbittorrent,prowlarr,sonarr,radarr,seerr,pihole,mosquitto/data,immich/model-cache} \
+  mkdir -p "$CONFIG_DIR"/{caddy/data,caddy/config,jellyfin/config,jellyfin/cache,qbittorrent,prowlarr,sonarr,radarr,seerr,pihole,homeassistant,mosquitto/data,immich/model-cache} \
            "$DATA_DIR"/media/{movies,series,music} \
            "$DATA_DIR"/downloads/{complete,incomplete,watch,movies,series} \
            "$IMMICH_UPLOAD_DIR" "$IMMICH_DB_DIR"
+  # Only on the first run, so later edits to Home Assistant's config are kept.
+  local ha=$CONFIG_DIR/homeassistant
+  [[ -f $ha/configuration.yaml ]] || cp homeassistant/configuration.yaml "$ha/"
+  [[ -f $ha/automations.yaml ]] || echo '[]' >"$ha/automations.yaml"
+  touch "$ha/scripts.yaml" "$ha/scenes.yaml"
 }
 
 setup_mdns() {
@@ -494,14 +499,16 @@ summary() {
   log "Done"
   cat <<EOF
 
-  Jellyfin      http://jellyfin.$DOMAIN      user:  $ADMIN_USER
-  Seerr         http://seerr.$DOMAIN         sign in with your Jellyfin account
-  qBittorrent   http://qbittorrent.$DOMAIN   user:  $ADMIN_USER
-  Prowlarr      http://prowlarr.$DOMAIN      user:  $ADMIN_USER
-  Sonarr        http://sonarr.$DOMAIN        user:  $ADMIN_USER
-  Radarr        http://radarr.$DOMAIN        user:  $ADMIN_USER
-  Immich        http://immich.$DOMAIN        email: $ADMIN_EMAIL
-  Pi-hole       http://pihole.$DOMAIN        password only
+  Jellyfin        http://jellyfin.$DOMAIN      user:  $ADMIN_USER
+  Seerr           http://seerr.$DOMAIN         sign in with your Jellyfin account
+  qBittorrent     http://qbittorrent.$DOMAIN   user:  $ADMIN_USER
+  Prowlarr        http://prowlarr.$DOMAIN      user:  $ADMIN_USER
+  Sonarr          http://sonarr.$DOMAIN        user:  $ADMIN_USER
+  Radarr          http://radarr.$DOMAIN        user:  $ADMIN_USER
+  Immich          http://immich.$DOMAIN        email: $ADMIN_EMAIL
+  Pi-hole         http://pihole.$DOMAIN        password only
+  Home Assistant  http://homeassistant.$DOMAIN user:  $ADMIN_USER
+  MQTT            $ip:1883              user:  $MQTT_USER (password: MQTT_PASSWORD in .env)
 
   From anywhere over Tailscale: http://seerr.$TAILSCALE_DOMAIN
   One-time, in https://login.tailscale.com/admin:

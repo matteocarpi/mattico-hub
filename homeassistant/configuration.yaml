@@ -1,0 +1,32 @@
+# install.sh copies this to ${CONFIG_DIR}/homeassistant only if it's missing, so edit that copy freely.
+
+# default_config minus cloud (Nabu Casa) and homeassistant_alerts (polls home-assistant.io), so nothing leaves the LAN.
+# Analytics stay off: install.sh never opts in.
+assist_pipeline:
+bluetooth:
+conversation:
+dhcp:
+energy:
+go2rtc:
+history:
+logbook:
+media_source:
+mobile_app:
+my:
+ssdp:
+stream:
+sun:
+usage_prediction:
+usb:
+webhook:
+zeroconf:
+
+# Requests arrive through Caddy on the Docker network.
+http:
+  use_x_forwarded_for: true
+  trusted_proxies:
+    - 172.16.0.0/12
+
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml

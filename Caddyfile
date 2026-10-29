@@ -52,6 +52,11 @@ http://pihole.{$DOMAIN} {
 	reverse_proxy pihole:80
 }
 
+http://homeassistant.{$DOMAIN} {
+	import lan_only
+	reverse_proxy homeassistant:8123
+}
+
 http://seerr.{$TAILSCALE_DOMAIN} {
 	reverse_proxy seerr:5055
 }
