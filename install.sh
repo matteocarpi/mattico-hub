@@ -12,6 +12,7 @@ QB=http://localhost:8080
 SONARR=http://localhost:8989
 RADARR=http://localhost:7878
 PROWLARR=http://localhost:9696
+HA=http://localhost:8123
 # Subdomains served by Caddy (keep in sync with the Caddyfile).
 APPS=(jellyfin seerr immich qbittorrent sonarr radarr prowlarr pihole homeassistant)
 
@@ -482,6 +483,56 @@ arr_setup() {
   echo "Sonarr, Radarr and Prowlarr logins set and connected to qBittorrent."
 }
 
+# ha <method> <path> [json]
+ha() { curl -fsS -X "$1" "$HA$2" -H "Authorization: Bearer $HA_TOKEN" -H 'Content-Type: application/json' ${3:+-d "$3"}; }
+
+ha_step_done() { jq -e --arg s "$1" 'any(.[]; .step == $s and .done)' <<<"$HA_STEPS" >/dev/null; }
+
+homeassistant_setup() {
+  local HA_TOKEN HA_STEPS code flow id client=$HA/ redirect="$HA/?auth_callback=1"
+  wait_for "Home Assistant" "$HA/api/onboarding" || return 1
+  HA_STEPS=$(curl -fsS "$HA/api/onboarding") || return 1
+  if ! ha_step_done user; then
+    code=$(curl -fsS -X POST "$HA/api/onboarding/users" -H 'Content-Type: application/json' \
+      -d "$(jq -nc --arg c "$client" --arg n "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" \
+        '{client_id: $c, name: $n, username: $n, password: $p, language: "en"}')" | jq -r .auth_code) || return 1
+  else
+    # Owner already exists: log in the way the browser does.
+    flow=$(curl -fsS -X POST "$HA/auth/login_flow" -H 'Content-Type: application/json' \
+      -d "$(jq -nc --arg c "$client" --arg r "$redirect" \
+        '{client_id: $c, handler: ["homeassistant", null], redirect_uri: $r}')" | jq -r .flow_id) || return 1
+    code=$(curl -fsS -X POST "$HA/auth/login_flow/$flow" -H 'Content-Type: application/json' \
+      -d "$(jq -nc --arg c "$client" --arg n "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" \
+        '{client_id: $c, username: $n, password: $p}')" | jq -r .result) || return 1
+  fi
+  HA_TOKEN=$(curl -fsS "$HA/auth/token" -d grant_type=authorization_code --data-urlencode "client_id=$client" \
+    --data-urlencode "code=$code" | jq -r .access_token) || return 1
+  [[ -n $HA_TOKEN && $HA_TOKEN != null ]] || return 1
+
+  if ! ha_step_done core_config; then
+    ha POST /api/onboarding/core_config >/dev/null || return 1
+    # This step also adds Met, Google Translate and Radio Browser, which need the internet. Remove them again.
+    sleep 5
+    for id in $(ha GET /api/config/config_entries/entry \
+      | jq -r '.[] | select(.domain == "google_translate" or .domain == "radio_browser" or .domain == "met") | .entry_id'); do
+      ha DELETE "/api/config/config_entries/entry/$id" >/dev/null || return 1
+    done
+  fi
+  # Finishing this step without opting in leaves analytics off.
+  ha_step_done analytics || ha POST /api/onboarding/analytics >/dev/null || return 1
+  ha_step_done integration || ha POST /api/onboarding/integration \
+    "$(jq -nc --arg c "$client" --arg r "$redirect" '{client_id: $c, redirect_uri: $r}')" >/dev/null || return 1
+
+  if ! ha GET "/api/config/config_entries/entry?domain=mqtt" | jq -e 'length > 0' >/dev/null; then
+    flow=$(ha POST /api/config/config_entries/flow '{"handler":"mqtt"}' | jq -r .flow_id) || return 1
+    ha POST "/api/config/config_entries/flow/$flow" "$(jq -nc --arg u "$MQTT_USER" --arg p "$MQTT_PASSWORD" '{
+      broker: "mosquitto", port: 1883, username: $u, password: $p,
+      other_settings: {set_client_cert: false, set_ca_cert: "off"}}')" \
+      | jq -e '.type == "create_entry"' >/dev/null || return 1
+  fi
+  echo "Home Assistant owner created and connected to Mosquitto."
+}
+
 configure_apps() {
   log "Configuring Jellyfin"
   jellyfin_setup || warn "Automatic Jellyfin setup failed. Finish the wizard in the browser."
@@ -491,6 +542,8 @@ configure_apps() {
   qbittorrent_setup || warn "Automatic qBittorrent setup failed. Log in as 'admin' with the password from: docker logs qbittorrent"
   log "Configuring Sonarr, Radarr and Prowlarr"
   arr_setup || warn "Automatic Sonarr/Radarr/Prowlarr setup failed. Finish it in the browser (see README)."
+  log "Configuring Home Assistant"
+  homeassistant_setup || warn "Automatic Home Assistant setup failed. Finish onboarding and add MQTT in the browser (see README)."
 }
 
 summary() {
