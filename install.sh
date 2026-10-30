@@ -486,11 +486,36 @@ arr_setup() {
 # ha <method> <path> [json]
 ha() { curl -fsS -X "$1" "$HA$2" -H "Authorization: Bearer $HA_TOKEN" -H 'Content-Type: application/json' ${3:+-d "$3"}; }
 
+# ha_ws <type> [json]: one websocket command, run with Home Assistant's own Python (curl can't do websockets).
+HA_WS_PY=$(cat <<'EOF'
+import asyncio, json, sys
+import aiohttp
+
+async def main():
+    async with aiohttp.ClientSession() as s, s.ws_connect("http://localhost:8123/api/websocket") as ws:
+        await ws.receive_json()
+        await ws.send_json({"type": "auth", "access_token": sys.stdin.read()})
+        if (await ws.receive_json())["type"] != "auth_ok":
+            sys.exit("websocket login failed")
+        await ws.send_json({"id": 1, "type": sys.argv[1], **json.loads(sys.argv[2])})
+        msg = await ws.receive_json()
+        if not msg["success"]:
+            sys.exit(msg["error"]["message"])
+        print(json.dumps(msg["result"]))
+
+asyncio.run(main())
+EOF
+)
+ha_ws() {
+  local args=${2:-'{}'}
+  printf '%s' "$HA_TOKEN" | sudo docker exec -i homeassistant python3 -c "$HA_WS_PY" "$1" "$args"
+}
+
 # The onboarding API is gone (404) once onboarding is finished, which leaves HA_STEPS empty.
 ha_step_done() { [[ -z $HA_STEPS ]] || jq -e --arg s "$1" 'any(.[]; .step == $s and .done)' <<<"$HA_STEPS" >/dev/null; }
 
 homeassistant_setup() {
-  local HA_TOKEN HA_STEPS code flow id client=$HA/ redirect="$HA/?auth_callback=1"
+  local HA_TOKEN HA_STEPS code flow id cfg i client=$HA/ redirect="$HA/?auth_callback=1"
   wait_for "Home Assistant" "$HA/manifest.json" || return 1
   HA_STEPS=$(curl -fs "$HA/api/onboarding") || HA_STEPS=""
   if ! ha_step_done user; then
@@ -531,7 +556,24 @@ homeassistant_setup() {
       other_settings: {set_client_cert: false, set_ca_cert: "off"}}')" \
       | jq -e '.type == "create_entry"' >/dev/null || return 1
   fi
-  echo "Home Assistant owner created and connected to Mosquitto."
+
+  # Trust Caddy's X-Forwarded-For. Home Assistant tries a new HTTP config after a restart and only keeps it once confirmed.
+  if ! ha_ws http/config | jq -e '.stable.use_x_forwarded_for == true' >/dev/null; then
+    for ((i = 0; i < 60; i++)); do
+      [[ $(ha GET /api/config | jq -r .state) == RUNNING ]] && break
+      sleep 2
+    done
+    cfg=$(ha_ws http/config | jq -c '{config: (.stable | del(.created_at, .error, .error_message)
+      | .use_x_forwarded_for = true | .trusted_proxies = ((.trusted_proxies // []) + ["172.16.0.0/12"] | unique))}') || return 1
+    if [[ $(ha_ws http/config/configure "$cfg" | jq -r .restart) == true ]]; then
+      # Wait for it to go down, then to come back.
+      for ((i = 0; i < 30; i++)); do curl -fs -o /dev/null "$HA/manifest.json" || break; sleep 2; done
+      wait_for "Home Assistant" "$HA/manifest.json" || return 1
+    fi
+    curl -fs -o /dev/null -H "Host: homeassistant.$DOMAIN" http://localhost/manifest.json || return 1
+    ha_ws http/config/promote >/dev/null || return 1
+  fi
+  echo "Home Assistant owner created, connected to Mosquitto and set up behind Caddy."
 }
 
 configure_apps() {

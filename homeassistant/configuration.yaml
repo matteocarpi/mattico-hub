@@ -21,11 +21,7 @@ usb:
 webhook:
 zeroconf:
 
-# Requests arrive through Caddy on the Docker network.
-http:
-  use_x_forwarded_for: true
-  trusted_proxies:
-    - 172.16.0.0/12
+# No http: section. Home Assistant now keeps that in its own storage, and install.sh sets it up for Caddy.
 
 automation: !include automations.yaml
 script: !include scripts.yaml
