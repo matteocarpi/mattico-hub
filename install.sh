@@ -536,6 +536,7 @@ homeassistant_setup() {
   [[ -n $HA_TOKEN && $HA_TOKEN != null ]] || return 1
 
   if ! ha_step_done core_config; then
+    ha_ws config/core/update "$(jq -nc --arg t "$TZ" '{time_zone: $t}')" >/dev/null || return 1
     ha POST /api/onboarding/core_config >/dev/null || return 1
     # This step also adds Met, Google Translate and Radio Browser, which need the internet. Remove them again.
     sleep 5
