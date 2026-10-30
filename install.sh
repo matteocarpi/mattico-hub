@@ -486,12 +486,13 @@ arr_setup() {
 # ha <method> <path> [json]
 ha() { curl -fsS -X "$1" "$HA$2" -H "Authorization: Bearer $HA_TOKEN" -H 'Content-Type: application/json' ${3:+-d "$3"}; }
 
-ha_step_done() { jq -e --arg s "$1" 'any(.[]; .step == $s and .done)' <<<"$HA_STEPS" >/dev/null; }
+# The onboarding API is gone (404) once onboarding is finished, which leaves HA_STEPS empty.
+ha_step_done() { [[ -z $HA_STEPS ]] || jq -e --arg s "$1" 'any(.[]; .step == $s and .done)' <<<"$HA_STEPS" >/dev/null; }
 
 homeassistant_setup() {
   local HA_TOKEN HA_STEPS code flow id client=$HA/ redirect="$HA/?auth_callback=1"
-  wait_for "Home Assistant" "$HA/api/onboarding" || return 1
-  HA_STEPS=$(curl -fsS "$HA/api/onboarding") || return 1
+  wait_for "Home Assistant" "$HA/manifest.json" || return 1
+  HA_STEPS=$(curl -fs "$HA/api/onboarding") || HA_STEPS=""
   if ! ha_step_done user; then
     code=$(curl -fsS -X POST "$HA/api/onboarding/users" -H 'Content-Type: application/json' \
       -d "$(jq -nc --arg c "$client" --arg n "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" \
