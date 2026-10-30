@@ -11,8 +11,10 @@ A Docker Compose home server for a **MacBook Pro 15" (2015, Intel i7)** running 
 | qBittorrent | Torrent client with a web UI | `http://qbittorrent.mattico-hub.local` |
 | Immich | Photo and video backup (Google Photos replacement) | `http://immich.mattico-hub.local` |
 | Pi-hole | Blocks ads and trackers for every device on the network (DNS) | `http://pihole.mattico-hub.local` |
+| Home Assistant | Smart home hub, runs fully local (no cloud) | `http://homeassistant.mattico-hub.local` |
+| Mosquitto | MQTT broker the smart home devices talk to | `<server-ip>:1883` |
 
-The subdomains are served by Caddy (see `Caddyfile`) and announced on the LAN over mDNS, with `mattico-hub` replaced by the server's hostname. `http://<server-ip>:<port>` (8096, 5055, 8989, 7878, 9696, 8080, 2283, 8053) still works, e.g. for devices that can't resolve `.local` subdomains.
+The subdomains are served by Caddy (see `Caddyfile`) and announced on the LAN over mDNS, with `mattico-hub` replaced by the server's hostname. `http://<server-ip>:<port>` (8096, 5055, 8989, 7878, 9696, 8080, 2283, 8053, 8123) still works, e.g. for devices that can't resolve `.local` subdomains.
 
 > **Hardware notes.**
 > - **Jellyfin:** the GPU is passed to the container, so transcoding can use hardware acceleration (see [Using the services](#using-the-services)).
@@ -51,7 +53,7 @@ At the end, the script prints the URLs and the login for every service.
 - **Subdomains:** announces `<app>.<hostname>.local` on the local network (mDNS, via Avahi) for every app.
 - **Tailscale:** installs it and asks you to log in (open the printed link). Over Tailscale only Seerr is reachable, at `http://seerr.<hostname>.lan`: a firewall on `tailscale0` blocks every other port, and Caddy refuses the `.local` sites there.
 - **Settings:** creates `.env` with your user IDs, the `render` group ID, your timezone and random passwords.
-- **Settings:** also generates API keys for Prowlarr, Sonarr and Radarr.
+- **Settings:** also generates API keys for Prowlarr, Sonarr and Radarr, and the MQTT password.
 - **Folders:** creates the folders for media, downloads, Immich and app config.
 - **Services:** downloads the images and starts all services. They restart automatically after every boot.
 - **Jellyfin:** completes the setup wizard and creates the admin user plus the Movies, Shows, Music and Downloads libraries.
@@ -59,6 +61,7 @@ At the end, the script prints the URLs and the login for every service.
 - **qBittorrent:** sets your login, the download folders and the `movies` / `series` categories.
 - **Sonarr / Radarr:** sets your login, the library folder and qBittorrent as the download client.
 - **Prowlarr:** sets your login, connects it to Sonarr and Radarr, and adds FlareSolverr as a proxy.
+- **Home Assistant:** creates your login, sets the time zone, finishes onboarding with analytics off, connects it to Mosquitto and lets it work behind Caddy. The internet-based integrations onboarding adds (Google Translate, Radio Browser) are removed.
 
 If an automatic setup step fails, the script tells you so and you can finish it in the browser.
 
@@ -131,9 +134,25 @@ ssh -T git@github.com   # answer "yes"; expect "Hi matteocarpi...! You've succes
 - **qBittorrent (`:8080`):** manual downloads go to `downloads/complete` and show up in Jellyfin's *Downloads* library. Torrent files dropped into `downloads/watch` are added automatically. Downloads started by Sonarr / Radarr go to `downloads/series` / `downloads/movies` instead.
 - **Jellyfin (`:8096`):** media lives in `/mnt/storage/data/media/{movies,series,music}`. To enable hardware transcoding: *Dashboard → Playback → Transcoding → Hardware acceleration: Video Acceleration API (VAAPI)*, device `/dev/dri/renderD128`.
 - **Pi-hole (`:8053`):** log in with `ADMIN_PASSWORD`. *Lists* manages blocklists, *Domains* lets you allow a site that broke. To check a device is using it, open the *Query Log*.
+- **Home Assistant (`:8123`):** log in with `ADMIN_USER` / `ADMIN_PASSWORD`. Set your home location and country in *Settings → System → General*. Everything stays on the LAN: no Home Assistant Cloud, no analytics. Its config lives in `/mnt/storage/config/homeassistant`, and `install.sh` never overwrites your edits there.
+- **Mosquitto (`:1883`):** login `MQTT_USER` / `MQTT_PASSWORD` from `.env`. Anonymous connections are refused. Home Assistant is already connected to it.
 - **Immich (`:2283`):** install the Immich mobile app, set the server URL to `http://immich.mattico-hub.local` (or `http://<server-ip>:2283` if the phone can't resolve it), log in and enable backup.
 
 Passwords live in `~/mattico-hub/.env`. This file is never committed.
+
+### Adding an OpenBeken device
+
+Plugs and switches flashed with [OpenBeken](https://github.com/openshwprojects/OpenBK7231T_App) connect to Home Assistant over MQTT.
+
+1. Open the device's web UI → *Config → Configure MQTT*:
+   - **Host:** the server's IP, e.g. `192.168.8.190`. Not the `.local` name: OpenBeken can't resolve mDNS.
+   - **Port:** `1883`
+   - **Client / Topic:** a short unique name, e.g. `plug-desk`
+   - **User / Password:** `MQTT_USER` / `MQTT_PASSWORD` from `.env`
+2. *Submit*, and wait for the device to restart and show *MQTT State: connected*.
+3. *Config → Home Assistant Configuration → Start Home Assistant Discovery*. The device and its switch appear in Home Assistant under *Settings → Devices*.
+
+Give the device a static DHCP lease in your router so its address never changes.
 
 ---
 
