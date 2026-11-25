@@ -263,19 +263,17 @@ EOF
 }
 
 setup_tailscale() {
-  log "Setting up Tailscale (remote access to Seerr only)"
+  log "Setting up Tailscale (remote access to the apps)"
   command -v tailscale >/dev/null || curl -fsSL https://tailscale.com/install.sh | sh
   if ! tailscale status >/dev/null 2>&1; then
     echo "Open the link below and log in with your Tailscale account to add this server."
     # The server keeps its own DNS: Pi-hole runs here.
     sudo tailscale up --accept-dns=false
   fi
-  # Keep the real 100.x client address on traffic to the containers, so Caddy can tell Tailscale clients apart.
-  sudo tailscale set --snat-subnet-routes=false
   TAILSCALE_IP=$(tailscale ip -4)
   set_env TAILSCALE_IP "$TAILSCALE_IP"
 
-  # From Tailscale only Caddy (port 80, which serves just Seerr there) and Pi-hole DNS get through.
+  # From Tailscale only Caddy (port 80, which serves every app) and Pi-hole DNS get through.
   # mangle PREROUTING sees the original port before Docker rewrites it, and comes before Tailscale's own accept rules.
   sudo tee /usr/local/bin/tailscale-firewall >/dev/null <<'EOF'
 #!/bin/sh
@@ -295,7 +293,7 @@ EOF
   sudo chmod 755 /usr/local/bin/tailscale-firewall
   sudo tee /etc/systemd/system/tailscale-firewall.service >/dev/null <<'EOF'
 [Unit]
-Description=Only allow Seerr and DNS over Tailscale
+Description=Only allow Caddy and DNS over Tailscale
 Before=tailscaled.service
 
 [Service]
@@ -607,9 +605,11 @@ summary() {
   Home Assistant  http://homeassistant.$DOMAIN user:  $ADMIN_USER
   MQTT            $ip:1883              user:  $MQTT_USER (password: MQTT_PASSWORD in .env)
 
-  From anywhere over Tailscale: http://seerr.$TAILSCALE_DOMAIN
+  From anywhere over Tailscale, the same apps at http://<app>.$TAILSCALE_DOMAIN
+  (e.g. http://seerr.$TAILSCALE_DOMAIN).
   One-time, in https://login.tailscale.com/admin:
-    - DNS: add nameserver $TAILSCALE_IP, restricted to domain seerr.$TAILSCALE_DOMAIN
+    - DNS: add nameserver $TAILSCALE_IP once per name below, each restricted to that name:
+$(printf "        %s.$TAILSCALE_DOMAIN\n" "${APPS[@]}")
     - Machines: on $(hostname), disable key expiry
 
   The old addresses (http://$ip:<port>) keep working too.

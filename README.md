@@ -51,7 +51,7 @@ At the end, the script prints the URLs and the login for every service.
 - **Docker:** installs Docker and keeps its images and logs on the external disk. Docker waits for that disk to be mounted at boot, so containers never write to the internal disk by mistake.
 - **Swap:** adds a 2 GB swap file if the system has less.
 - **Subdomains:** announces `<app>.<hostname>.local` on the local network (mDNS, via Avahi) for every app.
-- **Tailscale:** installs it and asks you to log in (open the printed link). Over Tailscale only Seerr is reachable, at `http://seerr.<hostname>.lan`: a firewall on `tailscale0` blocks every other port, and Caddy refuses the `.local` sites there.
+- **Tailscale:** installs it and asks you to log in (open the printed link). Over Tailscale every app is reachable at `http://<app>.<hostname>.lan` (e.g. `http://seerr.<hostname>.lan`): a firewall on `tailscale0` lets through only Caddy (port 80) and DNS.
 - **Settings:** creates `.env` with your user IDs, the `render` group ID, your timezone and random passwords.
 - **Settings:** also generates API keys for Prowlarr, Sonarr and Radarr, and the MQTT password.
 - **Folders:** creates the folders for media, downloads, Immich and app config.
@@ -123,10 +123,10 @@ ssh -T git@github.com   # answer "yes"; expect "Hi matteocarpi...! You've succes
   3. Add a Radarr server: host `radarr`, port `7878`, API key `RADARR_API_KEY` from `.env`, root folder `/data/media/movies`, pick a quality profile, check *Default server*.
   4. Add a Sonarr server: host `sonarr`, port `8989`, API key `SONARR_API_KEY` from `.env`, root folder `/data/media/series`, pick a quality profile, check *Default server*.
 - **Router: use Pi-hole as DNS.** In your router's DHCP/LAN settings, set the DNS server to the server's IP (and no second DNS server, or ads will slip through). Devices pick it up when they renew their lease (reconnect to Wi-Fi). A static DHCP lease for the server is required, see the tip below.
-- **Tailscale: reach Seerr from anywhere.** In the [admin console](https://login.tailscale.com/admin):
-  1. *DNS → Nameservers → Add nameserver → Custom*: enter the server's Tailscale IP (`TAILSCALE_IP` in `.env`), turn on *Restrict to domain* and enter `seerr.<hostname>.lan` (only that name, so your router's own `.lan` names keep working at home).
+- **Tailscale: reach the apps from anywhere.** In the [admin console](https://login.tailscale.com/admin):
+  1. *DNS → Nameservers → Add nameserver → Custom*: enter the server's Tailscale IP (`TAILSCALE_IP` in `.env`), turn on *Restrict to domain* and enter `seerr.<hostname>.lan`. Repeat for each app: `jellyfin`, `immich`, `qbittorrent`, `sonarr`, `radarr`, `prowlarr`, `pihole`, `homeassistant` (one entry per name, not the whole `<hostname>.lan`, so your router's own `.lan` names keep working at home).
   2. *Machines*: on the server, *⋯ → Disable key expiry*.
-  3. Install the Tailscale app on your phone/laptop and log in with the same account. With it on, `http://seerr.<hostname>.lan` works from any network.
+  3. Install the Tailscale app on your phone/laptop and log in with the same account. With it on, `http://<app>.<hostname>.lan` works from any network.
 - **Radarr / Sonarr (optional):** *Settings → Profiles* to prefer e.g. 1080p over 4K and save disk space.
 
 ### Per service
