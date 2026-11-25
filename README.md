@@ -51,7 +51,7 @@ At the end, the script prints the URLs and the login for every service.
 - **Docker:** installs Docker and keeps its images and logs on the external disk. Docker waits for that disk to be mounted at boot, so containers never write to the internal disk by mistake.
 - **Swap:** adds a 2 GB swap file if the system has less.
 - **Subdomains:** announces `<app>.<hostname>.local` on the local network (mDNS, via Avahi) for every app.
-- **Tailscale:** installs it and asks you to log in (open the printed link). Over Tailscale every app is reachable at `http://<app>.<hostname>.lan` (e.g. `http://seerr.<hostname>.lan`): a firewall on `tailscale0` lets through only Caddy (port 80) and DNS.
+- **Tailscale:** installs it and asks you to log in (open the printed link). Over Tailscale every app is reachable at `http://<app>.<hostname>.lan` (e.g. `http://seerr.<hostname>.lan`): a firewall on `tailscale0` lets through only SSH, Caddy (port 80) and DNS, so `ssh <user>@<tailscale-ip>` works from anywhere too.
 - **Settings:** creates `.env` with your user IDs, the `render` group ID, your timezone and random passwords.
 - **Settings:** also generates API keys for Prowlarr, Sonarr and Radarr, and the MQTT password.
 - **Folders:** creates the folders for media, downloads, Immich and app config.

@@ -273,7 +273,7 @@ setup_tailscale() {
   TAILSCALE_IP=$(tailscale ip -4)
   set_env TAILSCALE_IP "$TAILSCALE_IP"
 
-  # From Tailscale only Caddy (port 80, which serves every app) and Pi-hole DNS get through.
+  # From Tailscale only SSH, Caddy (port 80, which serves every app) and Pi-hole DNS get through.
   # mangle PREROUTING sees the original port before Docker rewrites it, and comes before Tailscale's own accept rules.
   sudo tee /usr/local/bin/tailscale-firewall >/dev/null <<'EOF'
 #!/bin/sh
@@ -282,6 +282,7 @@ for ipt in iptables ip6tables; do
   icmp=icmp; [ "$ipt" = ip6tables ] && icmp=ipv6-icmp
   $ipt -t mangle -N ts-hub 2>/dev/null || $ipt -t mangle -F ts-hub
   $ipt -t mangle -A ts-hub -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+  $ipt -t mangle -A ts-hub -p tcp --dport 22 -j RETURN
   $ipt -t mangle -A ts-hub -p tcp --dport 80 -j RETURN
   $ipt -t mangle -A ts-hub -p tcp --dport 53 -j RETURN
   $ipt -t mangle -A ts-hub -p udp --dport 53 -j RETURN
@@ -293,7 +294,7 @@ EOF
   sudo chmod 755 /usr/local/bin/tailscale-firewall
   sudo tee /etc/systemd/system/tailscale-firewall.service >/dev/null <<'EOF'
 [Unit]
-Description=Only allow Caddy and DNS over Tailscale
+Description=Only allow SSH, Caddy and DNS over Tailscale
 Before=tailscaled.service
 
 [Service]
