@@ -67,6 +67,25 @@ setup_laptop() {
   fi
 }
 
+setup_shell() {
+  log "Configuring the shell"
+  # Tools installed per user (claude, gh, aws, ...) live in ~/.local/bin. Debian's ~/.bashrc returns early for
+  # non-interactive shells, so put the PATH line above that: `ssh <host> gh ...` then finds them too.
+  touch ~/.bashrc
+  if ! grep -q 'mattico-hub: PATH' ~/.bashrc; then
+    { printf '# mattico-hub: PATH\ncase ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac\n\n'; cat ~/.bashrc; } >~/.bashrc.new
+    mv ~/.bashrc.new ~/.bashrc
+  fi
+
+  # A headless server has no one to unlock the GNOME keyring (SSH key logins never do). gh and other tools that
+  # look up secrets over D-Bus then hang for minutes waiting for a prompt, so remove it: they fall back to files.
+  local p pkgs=()
+  for p in gnome-keyring gnome-keyring-pkcs11 libpam-gnome-keyring; do
+    dpkg -s "$p" &>/dev/null && pkgs+=("$p")
+  done
+  [[ ${#pkgs[@]} -eq 0 ]] || sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y "${pkgs[@]}"
+}
+
 find_disk() {
   DISK=${STORAGE_DISK:-}
   [[ -n $DISK ]] && return
@@ -701,6 +720,7 @@ EOF
 preflight
 install_packages
 setup_laptop
+setup_shell
 setup_storage
 configure_docker
 install_docker
