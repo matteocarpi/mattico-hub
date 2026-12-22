@@ -13,6 +13,12 @@ SONARR=http://localhost:8989
 RADARR=http://localhost:7878
 PROWLARR=http://localhost:9696
 HA=http://localhost:8123
+PH=http://localhost:8053
+# LG TV domains blocked on top of Pi-hole's blocklist.
+# Keep lgtvonline.lge.com (connectivity check) and lgtvsdp.com (app store, logins) resolvable.
+PIHOLE_FIRMWARE=(snu.lge.com su.lge.com su-ssl.lge.com ngfts.lge.com aic-ngfts.lge.com)
+PIHOLE_ADS=(us.info.lgsmartad.com info.lgsmartad.com lgad.cjpowercast.com ad.lgappstv.com)
+PIHOLE_REGEX=('(\.|^)lgsmartad\.com$' '^([a-z]+\.)?(ads|videoads|recommend)\.lgtvcommon\.com$' '^[a-z]+-ngfts\.lge\.com$')
 # Subdomains served by Caddy (keep in sync with the Caddyfile).
 APPS=(jellyfin seerr immich qbittorrent sonarr radarr prowlarr pihole homeassistant)
 
@@ -219,7 +225,7 @@ setup_env() {
   set -a; source .env; set +a
 
   mkdir -p "$CONFIG_DIR"/{caddy/data,caddy/config,jellyfin/config,jellyfin/cache,qbittorrent,prowlarr,sonarr,radarr,seerr,pihole,homeassistant,mosquitto/data,immich/model-cache} \
-           "$DATA_DIR"/media/{movies,series,music} \
+           "$DATA_DIR"/media/{movies,series,music,gliding} \
            "$DATA_DIR"/downloads/{complete,incomplete,watch,movies,series} \
            "$IMMICH_UPLOAD_DIR" "$IMMICH_DB_DIR"
   # Only on the first run, so later edits to Home Assistant's config are kept.
@@ -273,7 +279,7 @@ setup_tailscale() {
   TAILSCALE_IP=$(tailscale ip -4)
   set_env TAILSCALE_IP "$TAILSCALE_IP"
 
-  # From Tailscale only SSH, Caddy (port 80, which serves every app) and Pi-hole DNS get through.
+  # From Tailscale only SSH, Caddy (port 80, which serves every app), Pi-hole DNS and Orca (6768) get through.
   # mangle PREROUTING sees the original port before Docker rewrites it, and comes before Tailscale's own accept rules.
   sudo tee /usr/local/bin/tailscale-firewall >/dev/null <<'EOF'
 #!/bin/sh
@@ -284,6 +290,7 @@ for ipt in iptables ip6tables; do
   $ipt -t mangle -A ts-hub -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
   $ipt -t mangle -A ts-hub -p tcp --dport 22 -j RETURN
   $ipt -t mangle -A ts-hub -p tcp --dport 80 -j RETURN
+  $ipt -t mangle -A ts-hub -p tcp --dport 6768 -j RETURN
   $ipt -t mangle -A ts-hub -p tcp --dport 53 -j RETURN
   $ipt -t mangle -A ts-hub -p udp --dport 53 -j RETURN
   $ipt -t mangle -A ts-hub -p $icmp -j RETURN
@@ -294,7 +301,7 @@ EOF
   sudo chmod 755 /usr/local/bin/tailscale-firewall
   sudo tee /etc/systemd/system/tailscale-firewall.service >/dev/null <<'EOF'
 [Unit]
-Description=Only allow SSH, Caddy and DNS over Tailscale
+Description=Only allow SSH, Caddy, DNS and Orca over Tailscale
 Before=tailscaled.service
 
 [Service]
@@ -308,6 +315,47 @@ EOF
   sudo systemctl daemon-reload
   sudo systemctl enable tailscale-firewall >/dev/null 2>&1
   sudo systemctl restart tailscale-firewall
+}
+
+# Orca server: the laptop's Orca app is only the UI, projects and agents run here.
+# Listens on the Tailscale address only. Install and log in to Claude Code etc. on this server yourself.
+setup_orca() {
+  log "Installing the Orca server (agents run here, Orca on your laptop connects to it)"
+  local arch tmp base
+  if [[ ! -x /opt/orca-server/bin/orca-ide ]]; then
+    arch=$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
+    base=https://github.com/stablyai/orca/releases/latest/download
+    tmp=$(mktemp -d)
+    ( cd "$tmp" \
+      && curl -fsSLO "$base/orca-server-linux-$arch.tar.gz" -O "$base/orca-server-sha256sums.txt" \
+      && sha256sum --check --ignore-missing orca-server-sha256sums.txt \
+      && sudo mkdir -p /opt/orca-server \
+      && sudo tar -xzf "orca-server-linux-$arch.tar.gz" -C /opt/orca-server --strip-components=1 ) \
+      || { rm -rf "$tmp"; return 1; }
+    rm -rf "$tmp"
+  fi
+  sudo tee /etc/systemd/system/orca.service >/dev/null <<EOF
+[Unit]
+Description=Orca server
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=$USER
+WorkingDirectory=$HOME
+ExecStart=/opt/orca-server/bin/orca-ide serve --supervise --port 6768 --bind $TAILSCALE_IP --pairing-address $TAILSCALE_IP
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  sudo systemctl daemon-reload
+  sudo systemctl enable orca >/dev/null 2>&1
+  sudo systemctl restart orca
+  sleep 3
+  systemctl is-active --quiet orca || { sudo journalctl -u orca -n 20 --no-pager; return 1; }
+  echo "Orca server running on $TAILSCALE_IP:6768."
 }
 
 start_services() {
@@ -344,29 +392,34 @@ jf() {
 }
 
 jellyfin_setup() {
-  local TOKEN="" lib name type path
+  local TOKEN="" lib name type path existing added=0
   wait_for Jellyfin "$JF/System/Info/Public" || return 1
-  if [[ $(curl -fs "$JF/System/Info/Public" | jq -r .StartupWizardCompleted) == true ]]; then
-    echo "Jellyfin is already set up."
-    return 0
+  if [[ $(curl -fs "$JF/System/Info/Public" | jq -r .StartupWizardCompleted) != true ]]; then
+    jf POST /Startup/Configuration '{"UICulture":"en-US","MetadataCountryCode":"US","PreferredMetadataLanguage":"en"}' || return 1
+    jf GET /Startup/User >/dev/null || return 1
+    jf POST /Startup/User "$(jq -nc --arg n "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" '{Name:$n,Password:$p}')" || return 1
+    jf POST /Startup/RemoteAccess '{"EnableRemoteAccess":false,"EnableAutomaticPortMapping":false}' || return 1
+    jf POST /Startup/Complete || return 1
+    echo "Jellyfin admin user created."
   fi
-  jf POST /Startup/Configuration '{"UICulture":"en-US","MetadataCountryCode":"US","PreferredMetadataLanguage":"en"}' || return 1
-  jf GET /Startup/User >/dev/null || return 1
-  jf POST /Startup/User "$(jq -nc --arg n "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" '{Name:$n,Password:$p}')" || return 1
-  jf POST /Startup/RemoteAccess '{"EnableRemoteAccess":false,"EnableAutomaticPortMapping":false}' || return 1
-  jf POST /Startup/Complete || return 1
 
   TOKEN=$(jf POST /Users/AuthenticateByName \
     "$(jq -nc --arg n "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" '{Username:$n,Pw:$p}')" | jq -r .AccessToken) || return 1
   [[ -n $TOKEN && $TOKEN != null ]] || return 1
 
-  for lib in "Movies movies /media/movies" "Shows tvshows /media/series" "Music music /media/music" "Downloads - /downloads"; do
+  # Libraries are added on every run when missing, so new ones reach servers that are already set up.
+  existing=$(jf GET /Library/VirtualFolders | jq -r '.[].Name') || return 1
+  for lib in "Movies movies /media/movies" "Shows tvshows /media/series" "Music music /media/music" \
+             "Gliding homevideos /media/gliding" "Downloads - /downloads"; do
     read -r name type path <<<"$lib"
+    grep -qxF "$name" <<<"$existing" && continue
     local q="name=$name&paths=$path&refreshLibrary=true"
     [[ $type != - ]] && q+="&collectionType=$type"
     jf POST "/Library/VirtualFolders?$q" '{"LibraryOptions":{}}' >/dev/null || return 1
+    echo "Jellyfin library $name created."
+    added=1
   done
-  echo "Jellyfin admin user and libraries created."
+  ((added)) || echo "Jellyfin is already set up."
 }
 
 immich_setup() {
@@ -576,6 +629,16 @@ homeassistant_setup() {
   echo "Home Assistant owner created, connected to Mosquitto and set up behind Caddy."
 }
 
+# Adding a domain that is already listed is a no-op, so this runs every time.
+pihole_setup() {
+  wait_for Pi-hole "$PH/admin/login" || return 1
+  sudo docker exec pihole pihole deny "${PIHOLE_FIRMWARE[@]}" --comment "LG webOS firmware updates" >/dev/null || return 1
+  sudo docker exec pihole pihole deny "${PIHOLE_ADS[@]}" --comment "LG webOS ads/telemetry" >/dev/null || return 1
+  sudo docker exec pihole pihole --regex "${PIHOLE_REGEX[@]}" --comment "LG TV ads" >/dev/null || return 1
+  sudo docker exec pihole pihole reloaddns >/dev/null || return 1
+  echo "Pi-hole blocks LG TV ads."
+}
+
 configure_apps() {
   log "Configuring Jellyfin"
   jellyfin_setup || warn "Automatic Jellyfin setup failed. Finish the wizard in the browser."
@@ -587,6 +650,8 @@ configure_apps() {
   arr_setup || warn "Automatic Sonarr/Radarr/Prowlarr setup failed. Finish it in the browser (see README)."
   log "Configuring Home Assistant"
   homeassistant_setup || warn "Automatic Home Assistant setup failed. Finish onboarding and add MQTT in the browser (see README)."
+  log "Configuring Pi-hole"
+  pihole_setup || warn "Automatic Pi-hole setup failed. Add the LG domains from install.sh under Domains in the browser."
 }
 
 summary() {
@@ -613,6 +678,11 @@ summary() {
 $(printf "        %s.$TAILSCALE_DOMAIN\n" "${APPS[@]}")
     - Machines: on $(hostname), disable key expiry
 
+  Orca: the server listens on $TAILSCALE_IP:6768 (Tailscale only). To connect your laptop:
+    - run: /opt/orca-server/bin/orca-ide pair --address $TAILSCALE_IP
+    - in Orca on the laptop (Tailscale on): Settings > Remote Orca Servers > Add server, paste the link
+    - on this server, install and log in to your agents (claude, codex...) as $USER
+
   The old addresses (http://$ip:<port>) keep working too.
 
   Password for all of them: $ADMIN_PASSWORD
@@ -638,6 +708,7 @@ setup_swap
 setup_env
 setup_mdns
 setup_tailscale
+setup_orca || warn "Orca server setup failed. Re-run ./install.sh to retry."
 start_services
 configure_apps
 summary

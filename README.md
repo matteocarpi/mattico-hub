@@ -51,17 +51,19 @@ At the end, the script prints the URLs and the login for every service.
 - **Docker:** installs Docker and keeps its images and logs on the external disk. Docker waits for that disk to be mounted at boot, so containers never write to the internal disk by mistake.
 - **Swap:** adds a 2 GB swap file if the system has less.
 - **Subdomains:** announces `<app>.<hostname>.local` on the local network (mDNS, via Avahi) for every app.
-- **Tailscale:** installs it and asks you to log in (open the printed link). Over Tailscale every app is reachable at `http://<app>.<hostname>.lan` (e.g. `http://seerr.<hostname>.lan`): a firewall on `tailscale0` lets through only SSH, Caddy (port 80) and DNS, so `ssh <user>@<tailscale-ip>` works from anywhere too.
+- **Tailscale:** installs it and asks you to log in (open the printed link). Over Tailscale every app is reachable at `http://<app>.<hostname>.lan` (e.g. `http://seerr.<hostname>.lan`): a firewall on `tailscale0` lets through only SSH, Caddy (port 80), DNS and Orca (6768), so `ssh <user>@<tailscale-ip>` works from anywhere too.
+- **Orca:** installs the [Orca](https://github.com/stablyai/orca) server in `/opt/orca-server` and runs it as the `orca` service on port 6768, reachable over Tailscale only. Orca on your laptop is then just the UI: projects, terminals and agents run on the server. To connect, run `/opt/orca-server/bin/orca-ide pair --address <tailscale-ip>` on the server, then paste the link in Orca on the laptop under *Settings → Remote Orca Servers → Add server* (Tailscale on). Install and log in to your agents (`claude`, `codex`...) on the server yourself.
 - **Settings:** creates `.env` with your user IDs, the `render` group ID, your timezone and random passwords.
 - **Settings:** also generates API keys for Prowlarr, Sonarr and Radarr, and the MQTT password.
 - **Folders:** creates the folders for media, downloads, Immich and app config.
 - **Services:** downloads the images and starts all services. They restart automatically after every boot.
-- **Jellyfin:** completes the setup wizard and creates the admin user plus the Movies, Shows, Music and Downloads libraries.
+- **Jellyfin:** completes the setup wizard and creates the admin user plus the Movies, Shows, Music, Gliding and Downloads libraries (missing libraries are added on re-runs).
 - **Immich:** creates the admin account.
 - **qBittorrent:** sets your login, the download folders and the `movies` / `series` categories.
 - **Sonarr / Radarr:** sets your login, the library folder and qBittorrent as the download client.
 - **Prowlarr:** sets your login, connects it to Sonarr and Radarr, and adds FlareSolverr as a proxy.
 - **Home Assistant:** creates your login, sets the time zone, finishes onboarding with analytics off, connects it to Mosquitto and lets it work behind Caddy. The internet-based integrations onboarding adds (Google Translate, Radio Browser) are removed.
+- **Pi-hole:** blocks LG TV ads, tracking and firmware updates on top of its blocklist (the domains are listed at the top of `install.sh`).
 
 If an automatic setup step fails, the script tells you so and you can finish it in the browser.
 
@@ -132,7 +134,7 @@ ssh -T git@github.com   # answer "yes"; expect "Hi matteocarpi...! You've succes
 ### Per service
 
 - **qBittorrent (`:8080`):** manual downloads go to `downloads/complete` and show up in Jellyfin's *Downloads* library. Torrent files dropped into `downloads/watch` are added automatically. Downloads started by Sonarr / Radarr go to `downloads/series` / `downloads/movies` instead.
-- **Jellyfin (`:8096`):** media lives in `/mnt/storage/data/media/{movies,series,music}`. To enable hardware transcoding: *Dashboard → Playback → Transcoding → Hardware acceleration: Video Acceleration API (VAAPI)*, device `/dev/dri/renderD128`.
+- **Jellyfin (`:8096`):** media lives in `/mnt/storage/data/media/{movies,series,music}`. The *Gliding* library (Home Videos type) shows `/mnt/storage/data/media/gliding` folder by folder. To enable hardware transcoding: *Dashboard → Playback → Transcoding → Hardware acceleration: Video Acceleration API (VAAPI)*, device `/dev/dri/renderD128`.
 - **Pi-hole (`:8053`):** log in with `ADMIN_PASSWORD`. *Lists* manages blocklists, *Domains* lets you allow a site that broke. To check a device is using it, open the *Query Log*.
 - **Home Assistant (`:8123`):** log in with `ADMIN_USER` / `ADMIN_PASSWORD`. Set your home location and country in *Settings → System → General*. Everything stays on the LAN: no Home Assistant Cloud, no analytics. Its config lives in `/mnt/storage/config/homeassistant`, and `install.sh` never overwrites your edits there.
 - **Mosquitto (`:1883`):** login `MQTT_USER` / `MQTT_PASSWORD` from `.env`. Anonymous connections are refused. Home Assistant is already connected to it.
