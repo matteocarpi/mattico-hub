@@ -92,6 +92,21 @@ setup_shell() {
       || warn "Oh My Zsh install failed. Re-run ./install.sh to retry."
     rm -f "$omz"
   fi
+  # Prompt theme: robbyrussell with the blue parts (git:( and )) in green.
+  if [[ -d ~/.oh-my-zsh ]]; then
+    mkdir -p ~/.oh-my-zsh/custom/themes
+    cat >~/.oh-my-zsh/custom/themes/mattico.zsh-theme <<'THEME'
+# robbyrussell with the blue parts (git:( and )) in green
+PROMPT="%(?:%{$fg_bold[green]%}%1{➜%} :%{$fg_bold[red]%}%1{➜%} ) %{$fg[cyan]%}%c%{$reset_color%}"
+PROMPT+=' $(git_prompt_info)'
+
+ZSH_THEME_GIT_PROMPT_PREFIX="%{%B%F{77}%}git:(%{$fg[red]%}"
+ZSH_THEME_GIT_PROMPT_SUFFIX="%{$reset_color%} "
+ZSH_THEME_GIT_PROMPT_DIRTY="%{%F{77}%}) %{$fg[yellow]%}%1{✗%}"
+ZSH_THEME_GIT_PROMPT_CLEAN="%{%F{77}%})"
+THEME
+    [[ ! -f ~/.zshrc ]] || sed -i 's/^ZSH_THEME=.*/ZSH_THEME="mattico"/' ~/.zshrc
+  fi
   [[ $(getent passwd "$USER" | cut -d: -f7) == "$(command -v zsh)" ]] || sudo chsh -s "$(command -v zsh)" "$USER"
 
   # A headless server has no one to unlock the GNOME keyring (SSH key logins never do). gh and other tools that
