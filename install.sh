@@ -77,6 +77,23 @@ setup_shell() {
     mv ~/.bashrc.new ~/.bashrc
   fi
 
+  # zsh with Oh My Zsh as the login shell (also what Rex terminals and ssh commands use). zsh does not read
+  # ~/.bashrc, and ~/.zshenv is the one file it reads for every shell, even `ssh <host> gh ...`, so the PATH goes there.
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y zsh git
+  touch ~/.zshenv
+  if ! grep -q 'mattico-hub: PATH' ~/.zshenv; then
+    printf '# mattico-hub: PATH\ntypeset -U path\npath=("$HOME/.local/bin" $path)\n' >>~/.zshenv
+  fi
+  if [[ ! -d ~/.oh-my-zsh ]]; then
+    local omz
+    omz=$(mktemp)
+    curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh -o "$omz" \
+      && KEEP_ZSHRC=yes sh "$omz" --unattended \
+      || warn "Oh My Zsh install failed. Re-run ./install.sh to retry."
+    rm -f "$omz"
+  fi
+  [[ $(getent passwd "$USER" | cut -d: -f7) == "$(command -v zsh)" ]] || sudo chsh -s "$(command -v zsh)" "$USER"
+
   # A headless server has no one to unlock the GNOME keyring (SSH key logins never do). gh and other tools that
   # look up secrets over D-Bus then hang for minutes waiting for a prompt, so remove it: they fall back to files.
   local p pkgs=()
