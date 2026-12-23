@@ -377,6 +377,21 @@ EOF
   echo "Orca server running on $TAILSCALE_IP:6768."
 }
 
+# Rex server: lets the Rex app on your laptop open terminals and sessions here, over SSH.
+# Installed for this user only (~/.local/bin, no sudo). Re-running upgrades it; a running server keeps its old version until restarted.
+setup_rex() {
+  log "Installing the Rex server (sessions run here, Rex on your laptop connects over SSH)"
+  local tmp
+  tmp=$(mktemp -d)
+  curl -fsSL https://pkgs.superlogical.com/rex/install.sh -o "$tmp/install.sh" \
+    && sh "$tmp/install.sh" --user \
+    || { rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+  # Starts the server at boot (rex.socket) and keeps it running when logged out (lingering). Safe to repeat.
+  "$HOME/.local/bin/rex" server install
+  "$HOME/.local/bin/rex" server status | head -n 1
+}
+
 start_services() {
   log "Downloading images and starting services (this takes a while)"
   sudo docker compose pull
@@ -702,6 +717,9 @@ $(printf "        %s.$TAILSCALE_DOMAIN\n" "${APPS[@]}")
     - in Orca on the laptop (Tailscale on): Settings > Remote Orca Servers > Add server, paste the link
     - on this server, install and log in to your agents (claude, codex...) as $USER
 
+  Rex: the server runs as $USER and starts at boot. To connect, on the laptop run:
+    rex hosts add $(hostname) ssh://$USER@$(hostname)    (then: rex -S $(hostname) ls)
+
   The old addresses (http://$ip:<port>) keep working too.
 
   Password for all of them: $ADMIN_PASSWORD
@@ -729,6 +747,7 @@ setup_env
 setup_mdns
 setup_tailscale
 setup_orca || warn "Orca server setup failed. Re-run ./install.sh to retry."
+setup_rex || warn "Rex server setup failed. Re-run ./install.sh to retry."
 start_services
 configure_apps
 summary
