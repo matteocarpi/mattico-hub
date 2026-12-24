@@ -59,7 +59,7 @@ At the end, the script prints the URLs and the login for every service.
 - **Settings:** also generates API keys for Prowlarr, Sonarr and Radarr, and the MQTT password.
 - **Folders:** creates the folders for media, downloads, Immich and app config.
 - **Services:** downloads the images and starts all services. They restart automatically after every boot.
-- **Jellyfin:** completes the setup wizard and creates the admin user plus the Movies, Shows, Music, Gliding and Downloads libraries (missing libraries are added on re-runs).
+- **Jellyfin:** completes the setup wizard and creates the admin user plus the Movies, Shows and Gliding libraries (missing libraries are added on re-runs).
 - **Immich:** creates the admin account.
 - **qBittorrent:** sets your login, the download folders and the `movies` / `series` categories.
 - **Sonarr / Radarr:** sets your login, the library folder and qBittorrent as the download client.

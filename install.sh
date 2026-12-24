@@ -475,8 +475,7 @@ jellyfin_setup() {
 
   # Libraries are added on every run when missing, so new ones reach servers that are already set up.
   existing=$(jf GET /Library/VirtualFolders | jq -r '.[].Name') || return 1
-  for lib in "Movies movies /media/movies" "Shows tvshows /media/series" "Music music /media/music" \
-             "Gliding homevideos /media/gliding" "Downloads - /downloads"; do
+  for lib in "Movies movies /media/movies" "Shows tvshows /media/series" "Gliding homevideos /media/gliding"; do
     read -r name type path <<<"$lib"
     grep -qxF "$name" <<<"$existing" && continue
     local q="name=$name&paths=$path&refreshLibrary=true"
