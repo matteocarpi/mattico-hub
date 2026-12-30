@@ -1,0 +1,7 @@
+# Added by install.sh (via COMPOSE_FILE in .env) when the machine has a GPU: Jellyfin then transcodes in hardware.
+services:
+  jellyfin:
+    devices:
+      - /dev/dri:/dev/dri # Intel/AMD GPU for hardware transcoding (VAAPI)
+    group_add:
+      - ${RENDER_GID}
