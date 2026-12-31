@@ -30,10 +30,7 @@ services:
       - ${DATA_DIR}/downloads/complete:/downloads:ro
     environment:
       - TZ=${TZ}
-    devices:
-      - /dev/dri:/dev/dri # Intel/AMD GPU for hardware transcoding (VAAPI)
-    group_add:
-      - ${RENDER_GID}
+    # GPU passthrough for hardware transcoding lives in docker-compose.gpu.yml (added by install.sh when a GPU exists).
     restart: unless-stopped
 
   # qBittorrent, Sonarr and Radarr share one /data mount so finished downloads are hardlinked, not copied.
@@ -138,7 +135,8 @@ services:
       # Answer queries from the LAN, not only from the Docker network.
       - FTLCONF_dns_listeningMode=ALL
       # Resolves the apps' Tailscale addresses for your devices (Tailscale sends <app>.<hostname>.lan queries here).
-      - FTLCONF_dns_hosts=${TAILSCALE_IP} jellyfin.${TAILSCALE_DOMAIN} seerr.${TAILSCALE_DOMAIN} immich.${TAILSCALE_DOMAIN} qbittorrent.${TAILSCALE_DOMAIN} sonarr.${TAILSCALE_DOMAIN} radarr.${TAILSCALE_DOMAIN} prowlarr.${TAILSCALE_DOMAIN} pihole.${TAILSCALE_DOMAIN} homeassistant.${TAILSCALE_DOMAIN}
+      # install.sh builds this from its APPS list; empty when Tailscale is off.
+      - FTLCONF_dns_hosts=${TAILSCALE_DNS_HOSTS:-}
     volumes:
       - ${CONFIG_DIR}/pihole:/etc/pihole
     restart: unless-stopped

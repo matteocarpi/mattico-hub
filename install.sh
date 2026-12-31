@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Installs and configures mattico-hub on Debian (x86_64), e.g. an old MacBook Pro. Safe to re-run.
+# Installs and configures mattico-hub on Debian (x86_64), e.g. a mini PC or an old laptop. Safe to re-run.
+# Settings live in .env (see .env.example). Optional features are switched on there.
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")"
 
-STORAGE=/mnt/storage
-SWAP_MB=2048
 JF=http://localhost:8096
 IM=http://localhost:2283/api
 QB=http://localhost:8080
@@ -26,39 +25,55 @@ log()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!!  %s\033[0m\n' "$*"; }
 die()  { printf '\033[1;31mxx  %s\033[0m\n' "$*" >&2; exit 1; }
 ask()  { local a; read -r -p "$1 " a </dev/tty; printf '%s' "$a"; }
+# is_on VAR: true when the variable named VAR is "true" (any case).
+is_on() { [[ ${!1:-} == [Tt][Tt][Rr][Uu][Ee] ]]; }
 
 preflight() {
   [[ $EUID -ne 0 ]] || die "Run as your normal user, not with sudo. The script asks for sudo when needed."
   [[ $(uname -m) == x86_64 ]] || die "An x86_64 system is required (found $(uname -m))."
   grep -q '^ID=debian' /etc/os-release || warn "This script is tested on Debian only."
-  [[ -d /dev/dri ]] || die "/dev/dri not found: no GPU driver loaded, Jellyfin needs it for hardware transcoding."
   [[ -f docker-compose.yml && -f .env.example ]] || die "Run this from inside the mattico-hub repository."
   sudo -v
+}
+
+is_apple() { [[ $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) == "Apple Inc." ]]; }
+
+# LAPTOP_TWEAKS=auto applies the laptop tweaks only on laptop-type chassis (8 portable, 9 laptop, 10 notebook, 14 sub-notebook).
+laptop_tweaks() {
+  case ${LAPTOP_TWEAKS,,} in
+    true) return 0 ;;
+    false) return 1 ;;
+  esac
+  [[ $(cat /sys/class/dmi/id/chassis_type 2>/dev/null) =~ ^(8|9|10|14)$ ]]
 }
 
 install_packages() {
   log "Updating the system"
   sudo apt-get update
   sudo DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq openssl avahi-daemon avahi-utils
   # mbpfan: proper fan control for MacBooks (the default curve lets the CPU run very hot).
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq openssl mbpfan avahi-daemon avahi-utils
-  sudo systemctl enable --now mbpfan
+  if is_apple; then
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y mbpfan
+    sudo systemctl enable --now mbpfan
+  fi
 }
 
 setup_laptop() {
-  log "Configuring the laptop to run as a server"
-  # Keep running with the lid closed and never suspend.
-  sudo mkdir -p /etc/systemd/logind.conf.d
-  printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' \
-    | sudo tee /etc/systemd/logind.conf.d/server.conf >/dev/null
-  sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null
-
+  log "Configuring networking and power"
   # Pi-hole needs port 53, which systemd-resolved's stub listener takes if it is running.
   if systemctl is-active --quiet systemd-resolved; then
     sudo mkdir -p /etc/systemd/resolved.conf.d
     printf '[Resolve]\nDNSStubListener=no\n' | sudo tee /etc/systemd/resolved.conf.d/pihole.conf >/dev/null
     sudo systemctl restart systemd-resolved
   fi
+
+  laptop_tweaks || { echo "Not a laptop (LAPTOP_TWEAKS=$LAPTOP_TWEAKS): skipping lid, suspend and screen settings."; return 0; }
+  # Keep running with the lid closed and never suspend.
+  sudo mkdir -p /etc/systemd/logind.conf.d
+  printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' \
+    | sudo tee /etc/systemd/logind.conf.d/server.conf >/dev/null
+  sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null
 
   # Turn the built-in screen off after 1 minute of console inactivity.
   if [[ -f /etc/default/grub ]] && ! grep -q consoleblank /etc/default/grub; then
@@ -243,40 +258,77 @@ setup_swap() {
   free -m | grep Swap
 }
 
+# set_env KEY VALUE: overwrites KEY in .env (the key must exist). fill_env: only when KEY is blank.
 set_env() { sed -i "s|^$1=.*|$1=$2|" .env; }
+fill_env() { grep -q "^$1=." .env || set_env "$1" "$2"; }
 
-setup_env() {
+# Creates .env from .env.example, or completes an existing one (also one that only holds a few lines
+# you wrote yourself): keys that are missing are added with their defaults, blank ones are generated.
+# Values that are already set are never touched. Runs first, so every later step can read the settings.
+prepare_env() {
   log "Preparing .env"
   if [[ -f .env ]]; then
-    echo ".env already exists, keeping it."
+    echo ".env already exists, completing it and keeping your values."
+    [[ -z $(tail -c1 .env) ]] || echo >>.env
   else
-    cp .env.example .env
-    chmod 600 .env
-    set_env PUID "$(id -u)"
-    set_env PGID "$(id -g)"
-    set_env TZ "$(timedatectl show -p Timezone --value 2>/dev/null || echo Etc/UTC)"
-    set_env ADMIN_USER "$USER"
-    set_env ADMIN_PASSWORD "$(openssl rand -hex 8)"
-    set_env IMMICH_DB_PASSWORD "$(openssl rand -hex 16)"
-    echo "Created .env with generated passwords."
+    : >.env
+    echo "Creating .env with generated passwords."
   fi
-  grep -q '^DOMAIN=' .env || echo "DOMAIN=$(hostname).local" >>.env
-  grep -q '^TAILSCALE_DOMAIN=' .env || echo "TAILSCALE_DOMAIN=$(hostname).lan" >>.env
-  grep -q '^TAILSCALE_IP=' .env || echo 'TAILSCALE_IP=' >>.env
-  grep -q '^RENDER_GID=' .env || echo 'RENDER_GID=' >>.env
-  set_env RENDER_GID "$(getent group render | cut -d: -f3)"
-  # Older .env files kept media/ and downloads/ directly in $STORAGE.
-  grep -q '^DATA_DIR=' .env || echo "DATA_DIR=$STORAGE" >>.env
-  grep -q '^MQTT_USER=' .env || echo 'MQTT_USER=mqtt' >>.env
+  chmod 600 .env
+
+  local line key
+  while IFS= read -r line; do
+    [[ $line =~ ^([A-Z][A-Z0-9_]*)= ]] || continue
+    key=${BASH_REMATCH[1]}
+    grep -q "^$key=" .env || printf '%s\n' "$line" >>.env
+  done <.env.example
+
+  fill_env PUID "$(id -u)"
+  fill_env PGID "$(id -g)"
+  fill_env TZ "$(timedatectl show -p Timezone --value 2>/dev/null || echo Etc/UTC)"
+  fill_env ADMIN_USER "$USER"
+  fill_env DOMAIN "$(hostname).local"
+  fill_env TAILSCALE_DOMAIN "$(hostname).lan"
+  fill_env ADMIN_EMAIL "admin@$(hostname).local"
+  fill_env ADMIN_PASSWORD "$(openssl rand -hex 8)"
+  fill_env IMMICH_DB_PASSWORD "$(openssl rand -hex 16)"
   local k
   for k in PROWLARR_API_KEY SONARR_API_KEY RADARR_API_KEY MQTT_PASSWORD; do
-    grep -q "^$k=" .env || echo "$k=" >>.env
-    grep -q "^$k=." .env || set_env "$k" "$(openssl rand -hex 16)"
+    fill_env "$k" "$(openssl rand -hex 16)"
   done
-  set -a; source .env; set +a
 
+  # Folders derive from STORAGE_DIR unless you set them yourself.
+  local dir
+  fill_env STORAGE_DIR /mnt/storage
+  dir=$(sed -n 's/^STORAGE_DIR=//p' .env | tail -n1)
+  fill_env CONFIG_DIR "$dir/config"
+  fill_env DATA_DIR "$dir/data"
+  fill_env IMMICH_UPLOAD_DIR "$dir/immich/library"
+  fill_env IMMICH_DB_DIR "$dir/immich/postgres"
+
+  # GPU passthrough for Jellyfin only where there is a GPU; otherwise it transcodes on the CPU.
+  if [[ -d /dev/dri ]] && getent group render >/dev/null; then
+    set_env COMPOSE_FILE docker-compose.yml:docker-compose.gpu.yml
+    set_env RENDER_GID "$(getent group render | cut -d: -f3)"
+  else
+    warn "No GPU found (/dev/dri or the render group): Jellyfin will transcode in software."
+    set_env COMPOSE_FILE docker-compose.yml
+  fi
+
+  set -a; source .env; set +a
+  STORAGE=$STORAGE_DIR
+}
+
+create_dirs() {
+  log "Creating folders"
+  local lib extra=()
+  IFS=, read -ra extra <<<"$JELLYFIN_EXTRA_LIBRARIES"
+  for lib in "${extra[@]}"; do
+    lib=${lib// /}
+    [[ -z $lib ]] || mkdir -p "$DATA_DIR/media/${lib,,}"
+  done
   mkdir -p "$CONFIG_DIR"/{caddy/data,caddy/config,jellyfin/config,jellyfin/cache,qbittorrent,prowlarr,sonarr,radarr,seerr,pihole,homeassistant,mosquitto/data,immich/model-cache} \
-           "$DATA_DIR"/media/{movies,series,music,gliding} \
+           "$DATA_DIR"/media/{movies,series,music} \
            "$DATA_DIR"/downloads/{complete,incomplete,watch,movies,series} \
            "$IMMICH_UPLOAD_DIR" "$IMMICH_DB_DIR"
   # Only on the first run, so later edits to Home Assistant's config are kept.
@@ -329,8 +381,11 @@ setup_tailscale() {
   fi
   TAILSCALE_IP=$(tailscale ip -4)
   set_env TAILSCALE_IP "$TAILSCALE_IP"
+  # Pi-hole answers <app>.$TAILSCALE_DOMAIN with the Tailscale IP (compose reads this from .env).
+  TAILSCALE_DNS_HOSTS="$TAILSCALE_IP $(printf '%s.'"$TAILSCALE_DOMAIN"' ' "${APPS[@]}")"
+  set_env TAILSCALE_DNS_HOSTS "\"${TAILSCALE_DNS_HOSTS% }\""
 
-  # From Tailscale only SSH, Caddy (port 80, which serves every app), Pi-hole DNS and Orca (6768) get through.
+  # From Tailscale only SSH, Caddy (port 80, which serves every app), Pi-hole DNS and, if installed, Orca (6768) get through.
   # mangle PREROUTING sees the original port before Docker rewrites it, and comes before Tailscale's own accept rules.
   sudo tee /usr/local/bin/tailscale-firewall >/dev/null <<'EOF'
 #!/bin/sh
@@ -350,9 +405,10 @@ for ipt in iptables ip6tables; do
 done
 EOF
   sudo chmod 755 /usr/local/bin/tailscale-firewall
+  is_on INSTALL_ORCA || sudo sed -i '/--dport 6768/d' /usr/local/bin/tailscale-firewall
   sudo tee /etc/systemd/system/tailscale-firewall.service >/dev/null <<'EOF'
 [Unit]
-Description=Only allow SSH, Caddy, DNS and Orca over Tailscale
+Description=Only allow SSH, Caddy and DNS (and Orca, if installed) over Tailscale
 Before=tailscaled.service
 
 [Service]
@@ -458,10 +514,11 @@ jf() {
 }
 
 jellyfin_setup() {
-  local TOKEN="" lib name type path existing added=0
+  local TOKEN="" lib name type path existing added=0 libs extra=()
   wait_for Jellyfin "$JF/System/Info/Public" || return 1
   if [[ $(curl -fs "$JF/System/Info/Public" | jq -r .StartupWizardCompleted) != true ]]; then
-    jf POST /Startup/Configuration '{"UICulture":"en-US","MetadataCountryCode":"US","PreferredMetadataLanguage":"en"}' || return 1
+    jf POST /Startup/Configuration "$(jq -nc --arg c "$JELLYFIN_UI_CULTURE" --arg k "$JELLYFIN_METADATA_COUNTRY" \
+      --arg l "$JELLYFIN_METADATA_LANGUAGE" '{UICulture:$c,MetadataCountryCode:$k,PreferredMetadataLanguage:$l}')" || return 1
     jf GET /Startup/User >/dev/null || return 1
     jf POST /Startup/User "$(jq -nc --arg n "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" '{Name:$n,Password:$p}')" || return 1
     jf POST /Startup/RemoteAccess '{"EnableRemoteAccess":false,"EnableAutomaticPortMapping":false}' || return 1
@@ -475,7 +532,13 @@ jellyfin_setup() {
 
   # Libraries are added on every run when missing, so new ones reach servers that are already set up.
   existing=$(jf GET /Library/VirtualFolders | jq -r '.[].Name') || return 1
-  for lib in "Movies movies /media/movies" "Shows tvshows /media/series" "Gliding homevideos /media/gliding"; do
+  libs=("Movies movies /media/movies" "Shows tvshows /media/series")
+  IFS=, read -ra extra <<<"$JELLYFIN_EXTRA_LIBRARIES"
+  for lib in "${extra[@]}"; do
+    lib=${lib// /}
+    [[ -z $lib ]] || libs+=("$lib homevideos /media/${lib,,}")
+  done
+  for lib in "${libs[@]}"; do
     read -r name type path <<<"$lib"
     grep -qxF "$name" <<<"$existing" && continue
     local q="name=$name&paths=$path&refreshLibrary=true"
@@ -637,8 +700,8 @@ homeassistant_setup() {
   HA_STEPS=$(curl -fs "$HA/api/onboarding") || HA_STEPS=""
   if ! ha_step_done user; then
     code=$(curl -fsS -X POST "$HA/api/onboarding/users" -H 'Content-Type: application/json' \
-      -d "$(jq -nc --arg c "$client" --arg n "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" \
-        '{client_id: $c, name: $n, username: $n, password: $p, language: "en"}')" | jq -r .auth_code) || return 1
+      -d "$(jq -nc --arg c "$client" --arg n "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" --arg l "$HA_LANGUAGE" \
+        '{client_id: $c, name: $n, username: $n, password: $p, language: $l}')" | jq -r .auth_code) || return 1
   else
     # Owner already exists: log in the way the browser does.
     flow=$(curl -fsS -X POST "$HA/auth/login_flow" -H 'Content-Type: application/json' \
@@ -715,8 +778,10 @@ configure_apps() {
   arr_setup || warn "Automatic Sonarr/Radarr/Prowlarr setup failed. Finish it in the browser (see README)."
   log "Configuring Home Assistant"
   homeassistant_setup || warn "Automatic Home Assistant setup failed. Finish onboarding and add MQTT in the browser (see README)."
-  log "Configuring Pi-hole"
-  pihole_setup || warn "Automatic Pi-hole setup failed. Add the LG domains from install.sh under Domains in the browser."
+  if is_on PIHOLE_BLOCK_LG_TV; then
+    log "Configuring Pi-hole"
+    pihole_setup || warn "Automatic Pi-hole setup failed. Add the LG domains from install.sh under Domains in the browser."
+  fi
 }
 
 summary() {
@@ -736,22 +801,7 @@ summary() {
   Home Assistant  http://homeassistant.$DOMAIN user:  $ADMIN_USER
   MQTT            $ip:1883              user:  $MQTT_USER (password: MQTT_PASSWORD in .env)
 
-  From anywhere over Tailscale, the same apps at http://<app>.$TAILSCALE_DOMAIN
-  (e.g. http://seerr.$TAILSCALE_DOMAIN).
-  One-time, in https://login.tailscale.com/admin:
-    - DNS: add nameserver $TAILSCALE_IP once per name below, each restricted to that name:
-$(printf "        %s.$TAILSCALE_DOMAIN\n" "${APPS[@]}")
-    - Machines: on $(hostname), disable key expiry
-
-  Orca: the server listens on $TAILSCALE_IP:6768 (Tailscale only). To connect your laptop:
-    - run: /opt/orca-server/bin/orca-ide pair --address $TAILSCALE_IP
-    - in Orca on the laptop (Tailscale on): Settings > Remote Orca Servers > Add server, paste the link
-    - on this server, install and log in to your agents (claude, codex...) as $USER
-
-  Rex: the server runs as $USER and starts at boot. To connect, on the laptop run:
-    rex hosts add $(hostname) ssh://$USER@$(hostname)    (then: rex -S $(hostname) ls)
-
-  The old addresses (http://$ip:<port>) keep working too.
+  The addresses http://$ip:<port> work too.
 
   Password for all of them: $ADMIN_PASSWORD
   (stored in $(pwd)/.env)
@@ -762,23 +812,62 @@ $(printf "        %s.$TAILSCALE_DOMAIN\n" "${APPS[@]}")
   Services start automatically on boot.
   Log out and back in to use 'docker' without sudo.
 EOF
+  if is_on ENABLE_TAILSCALE; then
+    cat <<EOF
+
+  From anywhere over Tailscale, the same apps at http://<app>.$TAILSCALE_DOMAIN
+  (e.g. http://seerr.$TAILSCALE_DOMAIN).
+  One-time, in https://login.tailscale.com/admin:
+    - DNS: add nameserver $TAILSCALE_IP once per name below, each restricted to that name:
+$(printf "        %s.$TAILSCALE_DOMAIN\n" "${APPS[@]}")
+    - Machines: on $(hostname), disable key expiry
+EOF
+  fi
+  if is_on INSTALL_ORCA && is_on ENABLE_TAILSCALE; then
+    cat <<EOF
+
+  Orca: the server listens on $TAILSCALE_IP:6768 (Tailscale only). To connect your laptop:
+    - run: /opt/orca-server/bin/orca-ide pair --address $TAILSCALE_IP
+    - in Orca on the laptop (Tailscale on): Settings > Remote Orca Servers > Add server, paste the link
+    - on this server, install and log in to your agents (claude, codex...) as $USER
+EOF
+  fi
+  if is_on INSTALL_REX; then
+    cat <<EOF
+
+  Rex: the server runs as $USER and starts at boot. To connect, on the laptop run:
+    rex hosts add $(hostname) ssh://$USER@$(hostname)    (then: rex -S $(hostname) ls)
+EOF
+  fi
   [[ -f /var/run/reboot-required ]] && warn "System updates need a reboot: sudo reboot"
   return 0
 }
 
 preflight
+prepare_env
 install_packages
 setup_laptop
-setup_shell
+is_on SHELL_EXTRAS && setup_shell
 setup_storage
 configure_docker
 install_docker
 setup_swap
-setup_env
+create_dirs
 setup_mdns
-setup_tailscale
-setup_orca || warn "Orca server setup failed. Re-run ./install.sh to retry."
-setup_rex || warn "Rex server setup failed. Re-run ./install.sh to retry."
+if is_on ENABLE_TAILSCALE; then
+  setup_tailscale
+else
+  set_env TAILSCALE_IP ""
+  set_env TAILSCALE_DNS_HOSTS ""
+fi
+if is_on INSTALL_ORCA; then
+  if is_on ENABLE_TAILSCALE; then
+    setup_orca || warn "Orca server setup failed. Re-run ./install.sh to retry."
+  else
+    warn "INSTALL_ORCA needs ENABLE_TAILSCALE=true (Orca listens on the Tailscale address). Skipping Orca."
+  fi
+fi
+if is_on INSTALL_REX; then setup_rex || warn "Rex server setup failed. Re-run ./install.sh to retry."; fi
 start_services
 configure_apps
 summary
