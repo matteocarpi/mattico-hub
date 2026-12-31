@@ -135,6 +135,23 @@ Everything below is off by default. Turn a feature on by adding the line to `.en
 
 ---
 
+## Security notes
+
+mattico-hub is built for a **trusted home network**, not for the open internet. Read this before you run it.
+
+- **Never expose it to the internet.** Don't port-forward anything from your router to the server, and don't put it in the router's DMZ. Reach it from outside through Tailscale (or another VPN) only.
+- **Every app port is open to your whole LAN.** Docker publishes them on all network interfaces: 80 (Caddy), 8096 and 7359/udp (Jellyfin), 5055 (Seerr), 8989 (Sonarr), 7878 (Radarr), 9696 (Prowlarr), 8080 and 6881 (qBittorrent), 2283 (Immich), 8053 (Pi-hole), 8123 (Home Assistant), 1883 (Mosquitto) and 53 (Pi-hole DNS). Anyone on your Wi-Fi can reach the login pages. If you have a guest network, keep it isolated from the server.
+- **No TLS on the LAN.** Everything is plain HTTP, so passwords cross your network unencrypted. Tailscale encrypts remote traffic.
+- **The Tailscale firewall covers `tailscale0` only.** Over Tailscale only SSH (22), Caddy (80), DNS (53) and, with Orca, port 6768 get through. It does not filter your LAN.
+- **Pi-hole answers DNS from any source** (`dns_listeningMode=ALL`, so the LAN can use it). If port 53 ever reaches the internet, it becomes an open resolver that others can abuse.
+- **One password for everything.** `ADMIN_PASSWORD` logs you in to Jellyfin, qBittorrent, Sonarr, Radarr, Prowlarr, Immich, Home Assistant and Pi-hole. `.env` also holds the API keys and the MQTT and database passwords. `install.sh` sets it to mode 600. Never commit or share it, and keep your backup in a password manager. For stronger separation, change the passwords inside the apps after the install. Later runs of `install.sh` log in with the password from `.env`, so the automatic setup step of an app you changed prints a warning. Nothing breaks, that app just isn't reconfigured. Pi-hole is the exception: its password always comes from `ADMIN_PASSWORD`.
+- **Mosquitto requires a login but isn't encrypted.** Use a strong `MQTT_PASSWORD` and keep port 1883 off the internet.
+- **Orca and Rex give remote shell-level access** to the server's user. Turn them on only if you need them, and protect your Tailscale account with two-factor authentication and key expiry.
+- **`install.sh` runs code from the internet as root or your user.** It runs `apt full-upgrade`, and downloads and executes the installers for Docker (`get.docker.com`) and Tailscale (`tailscale.com`), plus Oh My Zsh, Rex and the Orca release if you enable them. It formats a disk after you type `ERASE`. Read the script before you run it on a machine you care about.
+- **Images follow `latest`/`stable`/`release` tags**, so `./install.sh` can pull breaking changes. Pin versions in `docker-compose.yml` (and `IMMICH_VERSION` in `.env`) if you want updates on your own schedule.
+
+---
+
 ## Using the services
 
 ### How the pieces fit
